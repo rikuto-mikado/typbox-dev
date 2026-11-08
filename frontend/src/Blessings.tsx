@@ -5,6 +5,7 @@ import { BitShard, StudyTime } from './BitsBadge';
 import { CHARM_ART } from './blessingArt';
 import { Pixel } from './ChallengePanel';
 import { tf, useI18n } from './i18n';
+import { useNotify } from './notify';
 import type { Dict } from './i18n.strings';
 import { RankBadge } from './RankBadge';
 
@@ -98,19 +99,18 @@ export const BlessingsPanel: React.FC<{
   textMuted: string;
 }> = ({ blessings, balance, now, onWear, onUnlock, demo, borderCol, textMuted }) => {
   const { t } = useI18n();
+  const notify = useNotify();
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   // WEAR pays, so it asks twice: the first tap arms it.
   const [armed, setArmed] = useState<string | null>(null);
   const { hours, worn, items } = blessings;
 
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key);
-    setError(null);
     try {
       await action();
     } catch (err: unknown) {
-      setError((err as Error).message || t.blessingFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.blessingFailed);
     } finally {
       setBusy(null);
       setArmed(null);
@@ -303,7 +303,6 @@ export const BlessingsPanel: React.FC<{
           );
         })}
       </div>
-      {error && <div className="p-2 border border-rose-500/40 text-rose-400 text-[10px]">{error}</div>}
       <p className={`text-[10px] font-sans ${textMuted}`}>{t.blessingHint}</p>
     </section>
   );

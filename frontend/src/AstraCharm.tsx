@@ -4,6 +4,7 @@ import type { CharmCard, CharmId, Rank, Starlight } from './api';
 import { BitShard } from './BitsBadge';
 import { Pixel } from './ChallengePanel';
 import { tf, useI18n } from './i18n';
+import { useNotify } from './notify';
 import { CHARM_ACCENT, starCharmArt } from './starCharm';
 import { RankBadge } from './RankBadge';
 import { wishName } from './wishText';
@@ -140,18 +141,17 @@ export const CharmPicker: React.FC<{
   textMuted: string;
 }> = ({ starlight, balance, now, demo, onWear, onUnlock, borderCol, textMuted }) => {
   const { t } = useI18n();
+  const notify = useNotify();
   const [busy, setBusy] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const state = starlight.charms;
   if (!state) return null;
   const run = async (key: string, action: () => Promise<void>) => {
     setBusy(key);
-    setError(null);
     try {
       await action();
     } catch (err: unknown) {
-      setError((err as Error).message || t.charmFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.charmFailed);
     } finally {
       setBusy(null);
       setArmed(null);
@@ -348,7 +348,6 @@ export const CharmPicker: React.FC<{
           </article>
         ))}
       </div>
-      {error && <div className="p-2 border border-rose-500/40 text-rose-400 text-[10px]">{error}</div>}
     </section>
   );
 };

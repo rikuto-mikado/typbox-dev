@@ -1452,11 +1452,12 @@ export const AmbientSoundControl: React.FC<AmbientSoundControlProps> = ({
           onClick={() => setShowPopover((prev) => !prev)}
           aria-label={t.mixerTitle}
           aria-expanded={showPopover}
-          className={`relative w-full h-11 lg:h-10 flex items-center gap-3 px-5 max-lg:w-[30px] max-lg:h-[30px] sm:max-lg:w-9 sm:max-lg:h-9 max-lg:px-0 max-lg:justify-center max-lg:border max-lg:border-[var(--tb-border)] font-mono text-[11px] uppercase tracking-wider transition-colors cursor-pointer ${
+          title={navLabel}
+          className={`relative w-full h-11 lg:h-12 lg:justify-center lg:px-0 flex items-center gap-3 px-5 max-lg:w-[30px] max-lg:h-[30px] sm:max-lg:w-9 sm:max-lg:h-9 max-lg:px-0 max-lg:justify-center max-lg:border max-lg:border-[var(--tb-border)] font-mono text-[11px] uppercase tracking-wider transition-colors cursor-pointer ${
             isPlaying || showPopover ? 'text-emerald-400 bg-emerald-500/10' : `${textMuted} hover:text-emerald-400 hover:bg-emerald-500/5`
           }`}
         >
-          <span className="w-5 h-5 flex items-center justify-center shrink-0" aria-hidden>
+          <span className="w-5 h-5 flex items-center justify-center shrink-0 lg:[&>svg]:w-5 lg:[&>svg]:h-5" aria-hidden>
             {!isPlaying ? (
               <VolumeX className="w-4 h-4" />
             ) : isPaused ? (
@@ -1472,7 +1473,7 @@ export const AmbientSoundControl: React.FC<AmbientSoundControlProps> = ({
               {formatSleepRemaining(sleepRemainingMs)}
             </span>
           )}
-          {isPlaying && !isPaused && <span className="nav-rail-only absolute top-1.5 right-3 w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden />}
+          {isPlaying && !isPaused && <span className="absolute top-1.5 left-[calc(50%+0.55rem)] w-1.5 h-1.5 rounded-full bg-emerald-400" aria-hidden />}
         </button>
       ) : (
       <button

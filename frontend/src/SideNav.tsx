@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
-import { Armchair, BarChart3, Home, LogIn, LogOut, PanelLeftClose, Settings, Share2, Terminal } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Armchair, BarChart3, Home, LogIn, LogOut, Settings, Share2, Terminal } from 'lucide-react';
 import { useI18n } from './i18n';
 import { useNavTarget } from './pageSwitch';
 import { ThemeToggleIcon } from './ThemeToggleIcon';
@@ -7,12 +7,10 @@ import { ThemeToggleIcon } from './ThemeToggleIcon';
 // The site's navigation, one element at every size so what lives in it (the
 // noise mixer above all, which owns the audio) stays mounted when the window
 // crosses the breakpoint.
-// - From lg up: a rail fixed to the left edge, icons alone or (wide) with
-//   their names. The rail's width, the page's room for it and the names
-//   fading in and out are CSS (index.css: .nav-rail / .nav-offset /
-//   .nav-label) keyed on <html data-nav="wide">, and the state lives here, so
-//   a toggle re-renders this component only and the motion starts at once.
-//   Every icon sits at the same place in both widths.
+// - From lg up: a rail fixed to the left edge, one width (no folding): the
+//   pages as large icons over their names, the tools below as icons alone
+//   (named in a tooltip). Its width and the page's room for it are CSS
+//   (index.css: .nav-rail / .nav-offset).
 // - Below lg: a bar fixed to the bottom of the screen with the five pages and
 //   SIGN OUT (SIGN IN for a guest); SHARE CARD, NOISE, the theme and the
 //   signed-in user's avatar sit as icons in the header's top-right corner.
@@ -20,16 +18,12 @@ import { ThemeToggleIcon } from './ThemeToggleIcon';
 export type MainView = 'home' | 'data' | 'bits' | 'room' | 'settings';
 const PAGES: MainView[] = ['home', 'bits', 'room', 'data', 'settings'];
 
-const EASE = 'ease-[cubic-bezier(0.22,1,0.36,1)]';
-const WIDE_KEY = 'typbox_nav_expanded';
-
-const readWide = () => {
-  try {
-    return localStorage.getItem(WIDE_KEY) === '1';
-  } catch {
-    return false;
-  }
-};
+// The old SHOW NAMES setting (the rail no longer folds): cleared once.
+try {
+  localStorage.removeItem('typbox_nav_expanded');
+} catch {
+  // Storage can be off.
+}
 
 interface SideNavProps {
   view: MainView;
@@ -81,9 +75,12 @@ const NavButton: React.FC<{
     type="button"
     onClick={onClick}
     aria-label={label}
+    title={tab ? undefined : label}
     aria-current={active ? 'page' : undefined}
-    className={`relative w-full h-11 lg:h-10 flex items-center gap-3 px-5 font-mono text-[11px] uppercase tracking-wider transition-colors cursor-pointer ${
-      tab ? 'max-lg:h-14 max-lg:flex-col max-lg:justify-center max-lg:gap-1 max-lg:px-0 max-lg:text-[9px] max-lg:tracking-normal' : ''
+    className={`relative w-full h-11 flex items-center gap-3 px-5 lg:justify-center lg:px-0 font-mono text-[11px] uppercase tracking-wider transition-colors cursor-pointer ${
+      tab
+        ? 'max-lg:h-14 max-lg:flex-col max-lg:justify-center max-lg:gap-1 max-lg:px-0 max-lg:text-[9px] max-lg:tracking-normal lg:h-16 lg:flex-col lg:gap-1.5 lg:text-[9px] lg:tracking-[0.12em]'
+        : 'lg:h-12'
     } ${tool ? `max-lg:w-[30px] max-lg:h-[30px] sm:max-lg:w-9 sm:max-lg:h-9 max-lg:px-0 max-lg:justify-center max-lg:border ${'border-[var(--tb-border)]'}` : ''} ${
       armed
         ? 'text-rose-400 bg-rose-500/10'
@@ -100,13 +97,15 @@ const NavButton: React.FC<{
       />
     )}
     <span
-      className={`w-5 h-5 flex items-center justify-center shrink-0 ${tab ? 'nav-tab-icon' : ''} ${armed ? 'signout-armed' : ''}`}
+      className={`w-5 h-5 flex items-center justify-center shrink-0 ${
+        tab ? 'nav-tab-icon lg:w-6 lg:h-6 lg:[&>svg]:w-6 lg:[&>svg]:h-6' : 'lg:[&>svg]:w-5 lg:[&>svg]:h-5'
+      } ${armed ? 'signout-armed' : ''}`}
       data-on={active ? '' : undefined}
       aria-hidden
     >
       {icon}
     </span>
-    <span className={`nav-label truncate whitespace-nowrap ${tab ? 'max-lg:max-w-full max-lg:px-0.5' : ''} ${tool ? 'max-lg:hidden' : ''}`}>{label}</span>
+    <span className={`truncate whitespace-nowrap ${tab ? 'max-w-full px-0.5' : 'lg:hidden'} ${tool ? 'max-lg:hidden' : ''}`}>{label}</span>
   </button>
 );
 
@@ -165,22 +164,6 @@ export const SideNav: React.FC<SideNavProps> = ({
   const current = pending ?? view;
   // Where the sliding marker sits: the pages in the order they are listed.
   const markerAt = PAGES.indexOf(current);
-  const [wide, setWide] = useState(readWide);
-
-  // The page reads the rail's width off <html>; set before the first paint.
-  useLayoutEffect(() => {
-    document.documentElement.dataset.nav = wide ? 'wide' : 'narrow';
-  }, [wide]);
-  const toggleWide = useCallback(() => {
-    setWide((prev) => {
-      try {
-        localStorage.setItem(WIDE_KEY, prev ? '0' : '1');
-      } catch {
-        // Storage can be off; the rail still toggles for this visit.
-      }
-      return !prev;
-    });
-  }, []);
 
   const pick = (action: () => void) => () => action();
 
@@ -198,23 +181,26 @@ export const SideNav: React.FC<SideNavProps> = ({
         style={{ backgroundColor: background }}
       >
         {/* Desktop: who is signed in, at the top (a guest gets the way in). */}
-        <div className={`hidden lg:flex shrink-0 h-16 items-center gap-2 pl-[1.125rem] pr-4 border-b ${borderCol}`}>
+        <div className={`hidden lg:flex shrink-0 h-16 items-center justify-center border-b ${borderCol}`}>
           {user ? (
-            <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={pick(onSettings)}
+              aria-label={user.name}
+              title={user.name}
+              className="flex items-center justify-center cursor-pointer [&>*]:scale-[1.35]"
+            >
               {user.avatar}
-              <span className="nav-label font-mono text-xs font-semibold truncate whitespace-nowrap">{user.name}</span>
-            </div>
+            </button>
           ) : (
             <button
               type="button"
               onClick={onSignIn}
               aria-label={t.signIn}
-              className={`flex items-center gap-3 min-w-0 ml-0.5 font-mono text-[11px] font-semibold uppercase tracking-wider cursor-pointer ${textMuted} hover:text-emerald-400`}
+              title={t.signIn}
+              className={`flex items-center justify-center cursor-pointer ${textMuted} hover:text-emerald-400`}
             >
-              <span className="w-5 h-5 flex items-center justify-center shrink-0" aria-hidden>
-                <LogIn className="w-4 h-4" />
-              </span>
-              <span className="nav-label truncate whitespace-nowrap">{t.signIn}</span>
+              <LogIn className="w-5 h-5" aria-hidden />
             </button>
           )}
         </div>
@@ -274,20 +260,6 @@ export const SideNav: React.FC<SideNavProps> = ({
           )}
         </div>
 
-        {/* From lg up: widen the rail to show the names, or fold it back. The
-            icon turns with it. */}
-        <div className={`hidden lg:block shrink-0 border-t ${borderCol} py-2`}>
-          <NavButton
-            label={wide ? t.navCollapse : t.navExpand}
-            icon={
-              <PanelLeftClose
-                className={`w-4 h-4 transition-transform duration-300 ${EASE} motion-reduce:transition-none ${wide ? '' : 'rotate-180'}`}
-              />
-            }
-            onClick={toggleWide}
-            textMuted={textMuted}
-          />
-        </div>
       </nav>
     </>
   );

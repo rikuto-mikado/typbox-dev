@@ -1221,6 +1221,9 @@ def bits_summary(user):
         # TRADE's net flow (negative while more is invested than came back);
         # the client adds it as well.
         "trade": traded,
+        # TYPBOX BANK's net flow (loans and withdrawals in, repayments and
+        # deposits out): the VAULT is not in the wallet, so the client adds it too.
+        "bank": banked,
         "per_hour": BITS_PER_HOUR,
     }
 

@@ -295,7 +295,7 @@ export interface ActiveRival {
   kind: 'rival';
   id: number;
   item_id: string;
-  /** The rival id (orion, nova, rush). */
+  /** The rival id (orion, nova = NOX, rush). */
   key: string;
   price: number;
   started_at: string;
@@ -641,11 +641,29 @@ export interface BankLoan {
   days: number;
 }
 
+export interface BankMove {
+  id: number;
+  kind: 'loan' | 'repay' | 'deposit' | 'withdraw';
+  amount: number;
+  plan: LoanPlan | '';
+  at: string;
+}
+
 export interface BankState {
   loans: BankLoan[];
   owed: number;
   emergency_owed: number;
-  plans: Array<{ id: LoanPlan; name: string; rate_bp: number; grace_days: number; limit: number; open: boolean }>;
+  plans: Array<{
+    id: LoanPlan;
+    name: string;
+    rate_bp: number;
+    grace_days: number;
+    limit: number;
+    /** How the limit grows (older servers omit them). */
+    per_hour?: number;
+    cap?: number;
+    open: boolean;
+  }>;
   vault: {
     balance: number;
     interest: number;
@@ -654,7 +672,11 @@ export interface BankState {
     rate_bp: number;
     day_cap: number;
     study_minutes: number;
+    /** Logged today so far (older servers omit it). */
+    today_minutes?: number;
   };
+  /** The last movements, newest first (older servers omit it). */
+  history?: BankMove[];
   auto_repay: number;
 }
 

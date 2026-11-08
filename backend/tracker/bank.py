@@ -332,6 +332,33 @@ def auto_repay(log, now=None):
         return paid
 
 
+HISTORY = 8
+
+
+def _history(user):
+    """The last HISTORY movements, newest first, for the bank's statement."""
+    rows = (
+        BankEntry.objects.filter(user=user)
+        .select_related("loan")
+        .order_by("-created_at", "-id")[:HISTORY]
+    )
+    return [
+        {
+            "id": r.id,
+            "kind": r.kind,
+            "amount": r.amount,
+            "plan": r.plan or (r.loan.plan if r.loan_id else ""),
+            "at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
+
+
+def _today_minutes(user, now):
+    today = timezone.localtime(now, _zone(user)).date()
+    return StudyLog.objects.filter(user=user, date=today).aggregate(m=Sum("duration_minutes"))["m"] or 0
+
+
 def serialize(user, now=None):
     now = now or timezone.now()
     rows = loans(user, now)
@@ -362,6 +389,9 @@ def serialize(user, now=None):
                 "rate_bp": spec["rate_bp"],
                 "grace_days": spec["grace"],
                 "limit": caps.get(plan, 0),
+                # How the limit grows: per hour studied (30 days / ever), capped.
+                "per_hour": STUDY_RATE if plan == "study" else STANDARD_RATE,
+                "cap": STUDY_CAP if plan == "study" else STANDARD_CAP,
                 "open": plan in open_plans,
             }
             for plan, spec in PLANS.items()
@@ -372,6 +402,9 @@ def serialize(user, now=None):
             "rate_bp": VAULT_RATE_BP,
             "day_cap": VAULT_DAY_CAP,
             "study_minutes": VAULT_STUDY_MINUTES,
+            # Logged today so far: the day pays once it reaches study_minutes.
+            "today_minutes": _today_minutes(user, now),
         },
+        "history": _history(user),
         "auto_repay": AUTO_REPAY_SHARE,
     }

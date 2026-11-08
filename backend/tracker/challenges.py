@@ -441,8 +441,10 @@ RIVALS = {
             "end": [(435, 480, "RUNNING"), (545, 770, "SWIM PRACTICE"), (830, 1130, "OUT WITH FRIENDS"), (1220, 1350, "WITH FAMILY")],
         },
     },
+    # Shown as NOX: NOVA is a STARLIGHT charm's name (charms.py). The id
+    # stays "nova" so bought duels and the record keep finding it.
     "nova": {
-        "name": "NOVA",
+        "name": "NOX",
         "tag": "NIGHT OWL",
         "motto": "The night is where the work is.",
         "price": 700,

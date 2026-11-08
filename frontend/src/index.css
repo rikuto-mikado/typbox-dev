@@ -1408,48 +1408,22 @@ button:not(:disabled):active {
 
 /* ==========================================
    SIDE NAVIGATION (SideNav.tsx)
-   From lg up the rail is 3.75rem wide, or 14rem with its names
-   (<html data-nav="wide">), and the page leaves it that much room. Only the
-   rail's own component re-renders on a toggle; these rules move everything.
-   Widening: the rail and the page glide out, the names fade in a beat later.
-   Folding: the names fade out first, then the rail and the page close in.
+   From lg up the rail is 5.5rem wide (large icons over their names; it no
+   longer folds), and the page leaves it that much room.
 ========================================== */
 @media (min-width: 1024px) {
   .nav-rail {
-    width: 3.75rem;
-    transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1) 60ms;
-  }
-  html[data-nav="wide"] .nav-rail {
-    width: 14rem;
-    transition-delay: 0ms;
+    width: 5.5rem;
   }
   .nav-offset {
-    padding-left: 3.75rem;
-    transition: padding-left 320ms cubic-bezier(0.22, 1, 0.36, 1) 60ms;
-  }
-  html[data-nav="wide"] .nav-offset {
-    padding-left: 14rem;
-    transition-delay: 0ms;
+    padding-left: 5.5rem;
   }
   .nav-label {
-    opacity: 0;
-    transform: translateX(-4px);
-    transition: opacity 120ms ease-out, transform 120ms ease-out;
-  }
-  html[data-nav="wide"] .nav-label {
-    opacity: 1;
-    transform: none;
-    transition: opacity 220ms ease-out 120ms, transform 260ms cubic-bezier(0.22, 1, 0.36, 1) 120ms;
-  }
-  html[data-nav="wide"] .nav-rail-only {
     display: none;
   }
-  /* The noise mixer's panel opens just past the rail, whatever its width. */
+  /* The noise mixer's panel opens just past the rail. */
   .nav-popover {
-    left: 4.5rem;
-  }
-  html[data-nav="wide"] .nav-popover {
-    left: 14.75rem;
+    left: 6.25rem;
   }
 }
 /* Below lg the navigation is a bar fixed to the bottom of the screen; the page
@@ -1457,13 +1431,6 @@ button:not(:disabled):active {
 @media (max-width: 1023.98px) {
   .nav-offset {
     padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
-  }
-}
-@media (min-width: 1024px) and (prefers-reduced-motion: reduce) {
-  .nav-rail,
-  .nav-offset,
-  .nav-label {
-    transition: none;
   }
 }
 
@@ -1489,14 +1456,6 @@ button:not(:disabled):active {
     transform: translateX(300%);
   }
 }
-html[data-nav="wide"] .nav-progress {
-  left: 0;
-}
-@media (min-width: 1024px) {
-  html[data-nav="wide"] .nav-progress {
-    left: 14rem;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .nav-progress {
     animation: nav-progress-in 1ms linear 120ms forwards;
@@ -1511,7 +1470,7 @@ html[data-nav="wide"] .nav-progress {
 /* ==========================================
    MOVING BETWEEN PAGES
    The marker under the current page glides to the next one: along the
-   bottom bar on phones, down the rail from lg up (rows 2.5rem + 2px apart,
+   bottom bar on phones, down the rail from lg up (rows 4rem + 2px apart,
    after the list's 0.5rem padding), and the icon it was opened from gives a
    small kick. The page that comes in only rises a few pixels into place: its
    opacity never changes, so a switch never flickers.
@@ -1529,8 +1488,8 @@ html[data-nav="wide"] .nav-progress {
   .nav-marker {
     left: 0;
     width: 100%;
-    top: calc(0.5rem + var(--i) * 2.625rem);
-    height: 2.5rem;
+    top: calc(0.5rem + var(--i) * 4.125rem);
+    height: 4rem;
     background: linear-gradient(90deg, rgba(16, 185, 129, 0.16), rgba(16, 185, 129, 0.04) 70%, transparent);
     box-shadow: inset 2px 0 0 #34d399;
     transition: top 380ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;

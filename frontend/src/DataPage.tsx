@@ -11,7 +11,7 @@ import { tf, useI18n } from './i18n';
 // beaten or not, so the grid never shifts as the record fills in.
 
 type Record = CollectionState['records'][number];
-type Filter = 'all' | Record['kind'];
+type Filter = Record['kind'];
 
 const fmt = (n: number) => n.toLocaleString('en-US');
 // What hasn't been beaten yet: a shape on the dark stage, and no more.
@@ -122,7 +122,7 @@ export const DataPage: React.FC<{ signedIn: boolean; onSignIn: () => void; borde
   const { t } = useI18n();
   const [collection, setCollection] = useState<CollectionState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<Filter>('all');
+  const [filter, setFilter] = useState<Filter>('raid');
 
   useEffect(() => {
     if (!signedIn) return;
@@ -154,10 +154,9 @@ export const DataPage: React.FC<{ signedIn: boolean; onSignIn: () => void; borde
       sides: sides.length,
     };
   }, [records]);
-  const shown = filter === 'all' ? records : records.filter((r) => r.kind === filter);
+  const shown = records.filter((r) => r.kind === filter);
 
   const filters: Array<[Filter, string, React.ReactNode]> = [
-    ['all', t.colAll, null],
     ['raid', t.colBossRaids, <Swords key="raid" className="w-3.5 h-3.5" />],
     ['rival', t.colRivals, <Users key="rival" className="w-3.5 h-3.5" />],
   ];
@@ -192,7 +191,7 @@ export const DataPage: React.FC<{ signedIn: boolean; onSignIn: () => void; borde
             <Stat label={t.colSidesOpen} value={collection ? fmt(totals.sidesOpen) : '—'} sub={collection ? `/ ${fmt(totals.sides)}` : undefined} borderCol={borderCol} textMuted={textMuted} />
           </div>
 
-          <div className={`grid grid-cols-3 border-l border-t ${borderCol} text-[10px] uppercase tracking-wider`} role="group" aria-label={t.colTitle}>
+          <div className={`grid grid-cols-2 border-l border-t ${borderCol} text-[10px] uppercase tracking-wider`} role="group" aria-label={t.colTitle}>
             {filters.map(([id, label, icon]) => (
               <button
                 key={id}

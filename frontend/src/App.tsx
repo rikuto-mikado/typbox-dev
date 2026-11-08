@@ -181,6 +181,7 @@ import { Forecast } from './Forecast';
 import { MoonPhaseCalendar } from './MoonPhaseCalendar';
 import { buildTerminalCatalogs } from './terminalCatalogs';
 import type { TerminalContext } from './terminalCommands';
+import { NotifyContext, type Notify } from './notify';
 
 // ==========================================
 // Types & Interfaces
@@ -916,14 +917,15 @@ export default function App() {
 
   const [dataLoading, setDataLoading] = useState<boolean>(false);
   // Earned BITS follow the loaded logs so the header moves the instant a log
-  // commits; spending, challenge payouts and TRADE come from the server (bits.ts
-  // mirrors economy.py).
+  // commits; spending, challenge payouts, TRADE and TYPBOX BANK (loans in,
+  // VAULT deposits out) come from the server (bits.ts mirrors economy.py).
   const bitsBalance = useMemo(
     () =>
       bitsForMinutes(logs.reduce((sum, l) => sum + l.durationMinutes, 0)) +
       logs.reduce((sum, l) => sum + (l.bonusBits ?? 0) + (l.blessingBits ?? 0), 0) +
       (user?.bits?.payouts ?? 0) +
-      (user?.bits?.trade ?? 0) -
+      (user?.bits?.trade ?? 0) +
+      (user?.bits?.bank ?? 0) -
       (user?.bits?.spent ?? 0),
     [logs, user]
   );
@@ -1155,7 +1157,8 @@ export default function App() {
         cur &&
         cur.spent === state.bits.spent &&
         (cur.payouts ?? 0) === (state.bits.payouts ?? 0) &&
-        (cur.trade ?? 0) === (state.bits.trade ?? 0)
+        (cur.trade ?? 0) === (state.bits.trade ?? 0) &&
+        (cur.bank ?? 0) === (state.bits.bank ?? 0)
       )
         return prev;
       return { ...prev, bits: state.bits };
@@ -1298,6 +1301,9 @@ export default function App() {
     },
     [dismissToast]
   );
+
+  // The same toasts for the BITS page's panels (notify.ts).
+  const notify = useCallback<Notify>((kind, title, message) => pushToast(kind, title, message), [pushToast]);
 
   // Shared success feedback for every path that commits a new log.
   const announceLogCommitted = useCallback(
@@ -3808,6 +3814,7 @@ export default function App() {
           everything else that points at the shop. */}
       {showBitsShop && user && (
         <section className={`page-enter ${PAGE_WRAP}`} aria-label={t.bitsShopTitle}>
+        <NotifyContext.Provider value={notify}>
         <BitsShopModal
           openSeq={bitsOpenSeq}
           balance={bitsBalance}
@@ -3824,6 +3831,7 @@ export default function App() {
           textMuted={textMuted}
           categories={lockableCategories}
         />
+        </NotifyContext.Provider>
         </section>
       )}
 
@@ -3846,7 +3854,7 @@ export default function App() {
             </div>
 
             {/* Settings Navigation Tabs */}
-            <div className={`grid grid-cols-3 sm:flex border-l border-t ${borderCol} text-[10px] font-mono mt-2.5 sm:mt-3.5 shrink-0`}>
+            <div className={`grid grid-cols-2 sm:flex border-l border-t ${borderCol} text-[10px] font-mono mt-2.5 sm:mt-3.5 shrink-0`}>
               {(
                 [
                   ['profile', t.tabProfile],
@@ -3861,7 +3869,7 @@ export default function App() {
                     key={tab}
                     type="button"
                     onClick={() => !active && setSettingsTab(tab)}
-                    className={`min-w-0 sm:grow sm:basis-0 px-1 sm:px-1.5 py-2 text-center border-r border-b ${borderCol} whitespace-nowrap transition-colors cursor-pointer ${
+                    className={`min-w-0 sm:grow sm:basis-0 px-1 sm:px-1.5 py-2 text-center border-r border-b ${borderCol} whitespace-nowrap truncate odd:last:col-span-2 transition-colors cursor-pointer ${
                       active
                         ? isDark
                           ? 'bg-zinc-100 text-zinc-950 font-bold'
@@ -3869,8 +3877,7 @@ export default function App() {
                         : textMuted
                     }`}
                   >
-                    <span className="hidden sm:inline">{label}</span>
-                    <span className="sm:hidden">{label.split(' / ').pop()}</span>
+                    {label}
                   </button>
                 );
               })}
@@ -4605,7 +4612,7 @@ export default function App() {
                         clearLogsConfirmText !== 'CLEAR' ||
                         clearingLogs ||
                         resetDone === 'logs' ||
-                        (logs.length === 0 && categories.length === 0 && !(user?.bits?.spent ?? 0) && !(user?.bits?.trade ?? 0))
+                        (logs.length === 0 && categories.length === 0 && !(user?.bits?.spent ?? 0) && !(user?.bits?.trade ?? 0) && !(user?.bits?.bank ?? 0))
                       }
                       aria-busy={clearingLogs}
                       onClick={handleClearAllLogs}

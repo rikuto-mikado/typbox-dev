@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronRight, Loader2, Lock, Moon, TrendingDown, TrendingUp 
 import { api, type BitsShopState, type TradeAsset, type TradeOrderFill, type TradeState } from './api';
 import { isDemo } from './demo';
 import { tf, useI18n } from './i18n';
+import { useNotify } from './notify';
 
 // TRADE (backend tracker/trade.py): four made-up packages bought and sold with
 // BITS. Two views that swap in place, the overview and one package, so opening
@@ -209,7 +210,7 @@ const OrderBox: React.FC<OrderBoxProps> = ({ asset, market, balance, onOrder, bo
   const [share, setShare] = useState(100);
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const notify = useNotify();
   const [notice, setNotice] = useState<string | null>(null);
   const armTimer = useRef<number | null>(null);
 
@@ -227,7 +228,6 @@ const OrderBox: React.FC<OrderBoxProps> = ({ asset, market, balance, onOrder, bo
   };
   const changed = () => {
     disarm();
-    setError(null);
     setNotice(null);
   };
 
@@ -264,7 +264,6 @@ const OrderBox: React.FC<OrderBoxProps> = ({ asset, market, balance, onOrder, bo
     if (!ready) return;
     if (!armed) {
       setArmed(true);
-      setError(null);
       setNotice(null);
       if (armTimer.current !== null) window.clearTimeout(armTimer.current);
       armTimer.current = window.setTimeout(() => setArmed(false), ARM_MS);
@@ -272,7 +271,6 @@ const OrderBox: React.FC<OrderBoxProps> = ({ asset, market, balance, onOrder, bo
     }
     disarm();
     setBusy(true);
-    setError(null);
     try {
       const order = await onOrder(
         side === 'buy'
@@ -289,7 +287,7 @@ const OrderBox: React.FC<OrderBoxProps> = ({ asset, market, balance, onOrder, bo
       setAmountText('');
       setShare(100);
     } catch (err: unknown) {
-      setError((err as Error).message || t.tradeOrderFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.tradeOrderFailed);
     } finally {
       setBusy(false);
     }
@@ -440,9 +438,7 @@ const OrderBox: React.FC<OrderBoxProps> = ({ asset, market, balance, onOrder, bo
 
       {/* Always here, so a message never moves what sits under the box. */}
       <p className="min-h-8 text-[10px] leading-4" role="status">
-        {error ? (
-          <span className="text-rose-500">{error}</span>
-        ) : notice ? (
+        {notice ? (
           <span className="text-emerald-500">{notice}</span>
         ) : hint ? (
           <span className={textMuted}>{hint}</span>

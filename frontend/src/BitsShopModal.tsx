@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Bookmark, BookmarkCheck, Check, Home, Loader2, Zap, Lock, Play, Clock, Hourglass, ShieldCheck } from 'lucide-react';
 import { api, type BitsActiveBuff, type BitsBuff, type BitsShopState, type CharmId, type RoomState, type StarterPack, type StarWish } from './api';
 import { Glint, StarlightSky, StarWishes } from './StarlightSky';
-import { BITS_PER_HOUR } from './bits';
+import { BITS_PER_HOUR, studyTimeFor } from './bits';
 import { BitShard, StudyTime } from './BitsBadge';
 import { lookOf } from './buffArt';
 import { BuffIcon } from './BuffIcon';
@@ -18,6 +18,7 @@ import { TradeTab } from './TradeTab';
 import { BlessingsPanel } from './Blessings';
 import { AstraCharm, AstraIcon, CharmPicker } from './AstraCharm';
 import { BankPanel } from './BankPanel';
+import { useNotify } from './notify';
 import { CHARM_ART } from './blessingArt';
 import { Pixel } from './ChallengePanel';
 
@@ -378,6 +379,7 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
   categories,
 }) => {
   const { t } = useI18n();
+  const notify = useNotify();
   const [tab, setTab] = useState<ShopTab>(initialTab);
   const [buffsView, setBuffsView] = useState<BuffsView>(initialBoostsView);
   // FALLING STAR: until when the "go to FURNITURE" card shows, and the pieces
@@ -403,7 +405,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
     setBuffsView(initialBoostsView);
   }
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [buyError, setBuyError] = useState<string | null>(null);
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(null);
   const [buying, setBuying] = useState<string | null>(null);
@@ -515,14 +516,13 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
   };
 
   const handleCancelBuff = async () => {
-    setBuyError(null);
     try {
       const next = await api.bits.cancel();
       setState(next);
       onPurchased(next);
       setCancelNotice(tf(t.bitsCancelled, { n: fmt(next.refunded) }));
     } catch (err: unknown) {
-      setBuyError((err as Error).message || t.bitsCancelFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.bitsCancelFailed);
     }
   };
 
@@ -533,14 +533,13 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
       return;
     }
     setWishArmed(null);
-    setBuyError(null);
     try {
       const next = await api.bits.starlight('festival', itemId);
       setState(next);
       onPurchased(next);
       setRoom(await api.room.get());
     } catch (err: unknown) {
-      setBuyError((err as Error).message || t.starWishFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.starWishFailed);
     }
   };
   const wearCharm = async (id: CharmId | null) => {
@@ -550,7 +549,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
   };
 
   const handleWish = async (use: StarWish) => {
-    setBuyError(null);
     const before = room?.weekly;
     try {
       const next = await api.bits.starlight(use);
@@ -576,7 +574,7 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
       setGranted(Date.now() + GRANT_MS);
       setGrantedUse(use);
     } catch (err: unknown) {
-      setBuyError((err as Error).message || t.starWishFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.starWishFailed);
     }
   };
 
@@ -608,13 +606,12 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
   };
 
   const handleForfeitChallenge = async () => {
-    setBuyError(null);
     try {
       const next = await api.bits.forfeitChallenge();
       setState(next);
       onPurchased(next);
     } catch (err: unknown) {
-      setBuyError((err as Error).message || t.chForfeitFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.chForfeitFailed);
     }
   };
 
@@ -622,7 +619,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
     setCancelNotice(null);
     if (armed !== itemId) {
       setArmed(itemId);
-      setBuyError(null);
       if (armTimer.current !== null) window.clearTimeout(armTimer.current);
       armTimer.current = window.setTimeout(() => setArmed(null), CONFIRM_WINDOW_MS);
       return;
@@ -663,7 +659,7 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
         );
       }
     } catch (err: unknown) {
-      setBuyError((err as Error).message || t.bitsBuyFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.bitsBuyFailed);
     } finally {
       setBuying(null);
     }
@@ -708,11 +704,10 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
     }
     setReserveArmed(null);
     setReserving(itemId ?? reserve);
-    setBuyError(null);
     try {
       setRoom(await api.room.reserve(itemId));
     } catch (err: unknown) {
-      setBuyError((err as Error).message || t.bitsReserveFailed);
+      notify('error', t.notifyFailed, (err as Error).message || t.bitsReserveFailed);
     } finally {
       setReserving(null);
     }
@@ -765,17 +760,25 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
   const buyButton = (itemId: string, price: number, blockedLabel: string | null, accent = '#fbbf24') => {
     const short = balance < price;
     const isArmed = armed === itemId;
-    const disabled = isDemo() || Boolean(blockedLabel) || short || buying !== null;
+    const disabled = isDemo() || Boolean(blockedLabel) || buying !== null;
+    // Short of BITS: it looks off but still answers a tap, with a toast
+    // saying how far off (a dead button explains nothing).
+    const dim = disabled || short;
     return (
       <button
         type="button"
-        onClick={() => handleBuy(itemId)}
+        onClick={() =>
+          short
+            ? notify('error', t.notifyShort, tf(t.notifyShortBody, { n: fmt(price - balance), h: studyTimeFor(price - balance) }))
+            : handleBuy(itemId)
+        }
         disabled={disabled}
+        aria-disabled={dim}
         className={`mt-auto py-1.5 border text-[10px] font-bold uppercase tracking-wider transition-colors ${
-          disabled ? `${borderCol} ${textMuted} opacity-50 cursor-not-allowed` : 'cursor-pointer hover:brightness-110'
+          dim ? `${borderCol} ${textMuted} opacity-50 ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}` : 'cursor-pointer hover:brightness-110'
         }`}
         style={
-          disabled
+          dim
             ? undefined
             : isArmed
             ? { borderColor: accent, background: accent, color: '#09090b' }
@@ -1041,7 +1044,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                     </div>
                   </div>
                 ))}
-              {buyError && <div className="p-2 border border-rose-500/40 text-rose-400 text-[10px]">{buyError}</div>}
               <p className={`text-[10px] font-sans ${textMuted}`}>{t.bitsWeeklyHint}</p>
             </div>
           )}
@@ -1064,6 +1066,7 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
               bank={state.bank}
               balance={balance}
               demo={isDemo()}
+              isDark={isDark}
               onBank={async (body) => {
                 const next = await api.bits.bank(body);
                 setState(next);
@@ -1095,7 +1098,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                 borderCol={borderCol}
                 textMuted={textMuted}
               />
-              {buyError && <div className="p-2 border border-rose-500/40 text-rose-400 text-[10px]">{buyError}</div>}
             </>
           )}
 
@@ -1424,7 +1426,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                     })}
                   </div>
                 )}
-                {buyError && <div className="p-2 border border-rose-500/40 text-rose-400 text-[10px]">{buyError}</div>}
                 <p className={`text-[10px] font-sans ${textMuted}`}>{t.bitsOneAtATime}</p>
               </div>
               </>

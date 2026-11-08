@@ -382,7 +382,7 @@ class ResetAndImportTests(APITestCase):
         state = self.client.get("/api/bits/").data
         self.assertEqual(
             state["bits"],
-            {"balance": 0, "earned": 0, "spent": 0, "payouts": 0, "trade": 0, "per_hour": 100},
+            {"balance": 0, "earned": 0, "spent": 0, "payouts": 0, "trade": 0, "bank": 0, "per_hour": 100},
         )
         self.assertIsNone(state["active_buff"])
         room = self.client.get("/api/room/").data
@@ -428,6 +428,7 @@ class ResetAndImportTests(APITestCase):
                 "spent": 0,
                 "payouts": 0,
                 "trade": 0,
+                "bank": 0,
                 "per_hour": 100,
             },
         )
@@ -978,7 +979,7 @@ class BitsTests(APITestCase):
     def test_new_account_has_no_bits(self):
         self.assertEqual(
             self._bits(),
-            {"balance": 0, "earned": 0, "spent": 0, "payouts": 0, "trade": 0, "per_hour": 100},
+            {"balance": 0, "earned": 0, "spent": 0, "payouts": 0, "trade": 0, "bank": 0, "per_hour": 100},
         )
 
     def test_existing_logs_are_paid_without_a_backfill(self):
@@ -7003,6 +7004,28 @@ class CharmShieldBankTests(APITestCase):
             self.assertEqual((vault["balance"], vault["interest"]), (10050, 50))  # 3/3 had no study
             self.assertEqual(self._post("bank", {"action": "withdraw", "amount": 10051}).status_code, 400)
             self.assertEqual(self._post("bank", {"action": "withdraw", "amount": 10050}).status_code, 200)
+
+    def test_the_summary_keeps_the_vault_out_of_the_wallet(self):
+        # The client rebuilds the wallet from the logs plus the server's flows:
+        # without `bank` a deposit would stay in the header balance.
+        with self._at(2026, 3, 2, 10):
+            self._log(30)
+            self._post("bank", {"action": "borrow", "plan": "standard", "amount": 1000})
+            self._post("bank", {"action": "deposit", "amount": 4000})
+            shop = self._shop()
+            bits = shop["bits"]
+            self.assertEqual(bits["bank"], 1000 - 4000)
+            self.assertEqual(
+                bits["balance"],
+                bits["earned"] - bits["spent"] + bits["trade"] + bits["bank"],
+            )
+            self.assertEqual(shop["bank"]["vault"]["balance"], 4000)
+            self.assertEqual(shop["bank"]["vault"]["today_minutes"], 30)
+            history = shop["bank"]["history"]
+            self.assertEqual([(h["kind"], h["amount"]) for h in history], [("deposit", 4000), ("loan", 1000)])
+            self.assertEqual(history[1]["plan"], "standard")
+            self._post("bank", {"action": "repay", "loan": history[1]["id"], "amount": 100})
+            self.assertEqual(self._shop()["bank"]["history"][0]["plan"], "standard")
 
     def test_a_reset_forgets_the_bank_and_the_charms(self):
         with self._at(2026, 3, 2, 12):
