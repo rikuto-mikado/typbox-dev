@@ -495,12 +495,16 @@ const CORE_ART: Record<string, Art> = {
   wall_check: (p, { w, h }) => {
     for (let y = 0; y < h; y += 4) for (let x = 0; x < w; x += 4) p.rect(x, y, 4, 4, (x + y) % 8 ? C.stripeA : C.stripeB);
   },
+  // Wood panelling to the ceiling, one finish throughout: tall raised
+  // panels framed by a shade line (no pale upper wall above it).
   wall_wainscot: (p, { w, h }) => {
-    p.rect(0, 0, w, h, C.stripeA);
-    const top = Math.floor(h * 0.55);
-    p.rect(0, top, w, h - top, C.panel);
-    p.rect(0, top, w, 1, C.panel2);
-    for (let x = 4; x < w; x += 12) p.rect(x, top + 3, 8, h - top - 5, C.panel2);
+    p.rect(0, 0, w, h, C.panel);
+    for (let x = 2; x + 9 <= w; x += 12) {
+      p.rect(x, 3, 9, 1, C.panel2);
+      p.rect(x, 3, 1, h - 8, C.panel2);
+      p.rect(x, h - 6, 9, 1, C.panel2);
+      p.rect(x + 8, 3, 1, h - 8, C.panel2);
+    }
   },
   wall_panel: (p, { w, h }) => {
     p.rect(0, 0, w, h, C.panel);

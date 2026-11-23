@@ -250,23 +250,6 @@ export const GADGETS_ART: Record<string, Art> = {
     p.rect(0, 5, 8, 1, S.w3);
     p.px(6, 6, '#4ade80');
   },
-  ups_battery: (p) => {
-    p.rect(1, 0, 6, 8, C.ink2);
-    p.rect(1, 0, 6, 1, C.ink3);
-    p.rect(2, 2, 4, 2, C.ink);
-    p.rect(2, 2, 3, 1, '#4ade80');
-    p.px(5, 5, '#4ade80');
-    p.rect(2, 6, 2, 1, C.metal3);
-  },
-  projector_mount: (p, { on }) => {
-    p.rect(7, 0, 2, 3, C.ink3);
-    p.rect(1, 3, 14, 4, S.m);
-    p.rect(1, 3, 14, 1, S.m3);
-    disc(p, 4, 5, 1.6, C.ink2);
-    p.px(4, 5, on ? '#e0f2fe' : C.ink3);
-    p.rect(9, 5, 4, 1, S.m2);
-    p.px(13, 4, on ? C.leaf3 : C.ink3);
-  },
   speaker_wall: (p) => {
     p.rect(1, 0, 6, 8, S.m);
     p.rect(1, 0, 6, 1, S.m3);
@@ -440,14 +423,6 @@ export const GADGETS_ART: Record<string, Art> = {
       p.rect(2, 2, 1, 6, C.white);
     }
     p.rect(1, 22, 6, 2, S.m2);
-  },
-  e_scooter: (p) => {
-    p.rect(6, 0, 2, 1, C.ink3);
-    for (let i = 0; i < 12; i++) p.px(6 - Math.floor(i / 4), 1 + i, S.m);
-    p.rect(1, 13, 7, 1, S.m);
-    p.rect(1, 12, 6, 1, S.m2);
-    disc(p, 2, 14.5, 1.4, C.ink);
-    disc(p, 6.5, 14.5, 1.4, C.ink);
   },
   bluetooth_speaker: (p) => {
     p.rect(1, 3, 6, 5, S.a);

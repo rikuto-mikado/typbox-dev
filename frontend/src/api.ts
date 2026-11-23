@@ -202,14 +202,13 @@ interface LogWriteResponse {
   id: number | string;
   bonus_bits?: number;
   bonus_item?: string;
-  /** BLESSINGS: what the worn blessing added, and which; older servers omit them. */
+  /** BLESSINGS: what the blessing bound to its category added, and which; older servers omit them. */
   blessing_bits?: number;
   blessing?: string;
+  /** Committed from the TIMER (stopwatch); older servers omit it. */
+  via_timer?: boolean;
   /** When the server stops accepting edits and deletes of this log. */
   editable_until?: string;
-  /** The stars on the gauge, when this log lit today's star (new logs only). */
-  /** Each charm this log lit a day for (older servers sent the worn gauge as a number). */
-  star_lit?: StarLit[] | number;
   /** What the log did to the running BOSS RAID / RIVAL duel (new logs only). */
   challenge_hit?: ChallengeHit;
 }
@@ -218,18 +217,7 @@ interface LogWriteResponse {
 // BOSS RAID and RIVAL (backend tracker/challenges.py): a second slot next to
 // the buff, one challenge at a time.
 
-export type RaidHitKind = 'hit' | 'crit' | 'block' | 'miss' | 'nohead';
-
-export interface StarLit {
-  charm: CharmId;
-  /** Worn at least once: announced. The others are only marked on the log. */
-  held?: boolean;
-  name: string;
-  stars: number;
-  max: number;
-  /** Stars this day added (NOVA's long day lights two). */
-  added: number;
-}
+export type RaidHitKind = 'hit' | 'crit' | 'block' | 'miss' | 'nohead' | 'guard';
 
 export interface ActiveRaid {
   kind: 'raid';
@@ -404,7 +392,7 @@ export interface ChallengeResult {
 }
 
 export type ChallengeHit =
-  | { kind: 'raid'; name: string; boss: string; hit: RaidHitKind; damage: number; hp: number; max_hp: number; down: boolean; payout: number; counter?: number; wishes?: StarWish[] }
+  | { kind: 'raid'; name: string; boss: string; hit: RaidHitKind; damage: number; hp: number; max_hp: number; down: boolean; payout: number; counter?: number; shatter?: number; vanguard?: boolean }
   | { kind: 'rival'; name: string; mine: number; theirs: number };
 
 export interface BitsBuff {
@@ -425,7 +413,7 @@ export interface BitsBuff {
     ends_at: string | null;
   };
   /** Older servers omit the fields below; cards then show the text alone. */
-  window?: 'any' | 'night' | 'morning' | 'weekend' | 'weather';
+  window?: 'any' | 'night' | 'morning' | 'midday' | 'evening' | 'weekend' | 'weather';
   expires?: 'hours' | 'weekend' | 'contract' | 'mornings';
   /** EARLY BIRD: how many mornings it runs. */
   mornings?: number | null;
@@ -436,6 +424,8 @@ export interface BitsBuff {
   max_bonus?: number | null;
   /** CATEGORY LOCK: buying needs a category. */
   needs_category?: boolean;
+  /** IRON / ONE-SHOT CONTRACT: cancelling refunds nothing. */
+  no_refund?: boolean;
   /** MYSTERY CRATE: what it can open into. */
   odds?: Array<{ item_id: string; name: string; chance: number }> | null;
   /** IRON CONTRACT's terms. */
@@ -454,7 +444,7 @@ export interface BitsContractDay {
   date: string;
   minutes: number;
   state: 'pending' | 'live' | 'done' | 'failed';
-  /** STARLIGHT paid for this day. */
+  /** Saved by the retired STARLIGHT GUARD (older contracts only). */
   covered?: boolean;
 }
 
@@ -475,215 +465,18 @@ export interface BitsActiveBuff {
   category?: { id: number; code: string; name: string; color: string } | null;
   /** IRON CONTRACT: its terms, payout and each day's progress. */
   contract?: (Omit<BitsContractTerms, 'days'> & { payout: number; days: BitsContractDay[] }) | null;
-  /** STARLIGHT can cover this buff failing its condition / already has. */
-  guardable?: boolean;
-  guarded?: boolean;
   /** LUNAR TIDE: extra BITS per hour right now. */
   rate_now?: number | null;
+  /** IRON / ONE-SHOT CONTRACT: cancelling refunds nothing (the stake is forfeit). */
+  no_refund?: boolean;
   /** A live line for the reworked buffs (mornings, night level, daily minimum…). */
   status?: string | null;
 }
 
-/** STARLIGHT (backend tracker/economy.py): the gauge and the days a star was lit. */
-export interface Starlight {
-  /** The charm whose gauge this is: the worn one, else the last worn (older servers omit it). */
-  charm?: CharmId;
-  /** Whether that charm is worn now. */
-  worn?: boolean;
-  /** Worn long enough for its insurance to work. */
-  attuned?: boolean;
-  stars: number;
-  max: number;
-  /** Stars a GUARD costs (past the gauge for a charm with no GUARD). */
-  cost: number;
-  /** False for a charm with no GUARD (NOVA, ORION). */
-  has_guard?: boolean;
-  /** Stars its SHIELD costs (null: it has none). */
-  shield_cost?: number | null;
-  guard_on: boolean;
-  shield_on?: boolean;
-  charms?: CharmsState;
-  /** Local days a star was lit, 'YYYY-MM-DD', oldest first. */
-  days: string[];
-  /** {log id: [charm, ...]}: the log that lit each day, for each charm held. */
-  lit_logs?: Record<string, CharmId[]>;
-  last_guard: { at: string; name: string } | null;
-  /** What each of the worn charm's wishes costs today (and the FESTIVAL's). */
-  uses?: Partial<Record<StarWish | 'festival', number>>;
-  /** The worn charm's four wishes (backend tracker/wishes.py). */
-  wishes?: WishState;
-  /** What the next MYSTERY CRATE holds, if the stars were asked. */
-  omen?: string | null;
-  omen_id?: string | null;
-  /** A MIST OMEN's reading: only whether it is rare. */
-  omen_hint?: 'rare' | 'common' | null;
-  /** Some reading of this crate is out (OMEN or MIST OMEN). */
-  omen_live?: boolean;
-  /** When the crate next changes, and what the stars saw goes with it. */
-  crate_turns_at?: string;
-  /** The crate is resting past that change: an omen would be wasted. */
-  omen_too_late?: boolean;
-}
-
-export type StarWish =
-  | 'reroll'
-  | 'omen'
-  | 'starchart'
-  | 'hush'
-  | 'supernova'
-  | 'blaze'
-  | 'wildfire'
-  | 'scatter'
-  | 'veil'
-  | 'drift'
-  | 'mist'
-  | 'silver'
-  | 'ember'
-  | 'afterglow'
-  | 'aim'
-  | 'volley'
-  | 'quarry';
-
-export interface WishState {
-  charm: CharmId | null;
-  /** Today's cost against the usual one (a charm's hidden DUTY DAY makes it a star less). */
-  list: Array<{ id: StarWish; cost: number; base: number }>;
-  festival: number;
-  /** What the wishes have running: charges waiting, or when a timed one ends. */
-  running: {
-    hush?: number;
-    veil?: number;
-    supernova?: number;
-    silver?: number;
-    aim?: number;
-    /** VOLLEY shots left. */
-    volley?: number;
-    quarry?: string | null;
-    blaze?: string | null;
-    wildfire?: string | null;
-    drift?: string | null;
-    starchart?: { items: string[]; until: string } | null;
-  };
-}
-
-/** CHARMS (backend tracker/charms.py): what STARLIGHT is gathered in. */
-export type CharmId = 'astra' | 'polaris' | 'nova' | 'aurora' | 'nebula' | 'orion';
-
-/** How far a charm, blessing or buff goes and how much it asks (not a ladder). */
-export type Rank = 'C' | 'B' | 'A' | 'S';
-
-export interface CharmCard {
-  id: CharmId;
-  name: string;
-  title: string;
-  /** How its stars light, in a line. */
-  line: string;
-  max: number;
-  rank?: Rank;
-  /** What it is for: SIGHT, ALL-ROUND, BURST, BUFFS, COVER, THE HUNT. */
-  role?: string;
-  /** Stars a GUARD costs, or null: it has none. */
-  guard: number | null;
-  /** Its SHIELD: stars, hours, raid damage multiplier inside; null: it has none. */
-  shield: { cost: number; hours: number; power: number } | null;
-  /** Raid damage multiplier on every landed hit while worn and settled in. */
-  hit?: number;
-  /** Its wishes and their usual costs. */
-  wishes?: Array<{ id: StarWish; cost: number }>;
-  hours: number;
-  /** What each WEAR costs. */
-  price: number;
-  /** What unlocking it costs, once. */
-  unlock_price?: number;
-  /** Hours it rests after coming off. */
-  cooldown?: number;
-  /** When it can be worn again, while it rests. */
-  cooling_until?: string | null;
-  /** Its hours are in: it can be unlocked. */
-  open?: boolean;
-  /** Unlocked (paid for once): it can be worn. */
-  unlocked: boolean;
-  worn: boolean;
-  stars: number;
-  /** When a just-worn charm's insurance starts working. */
-  attuned_at: string | null;
-  attuned: boolean;
-}
-
-export interface CharmsState {
-  worn: CharmId | null;
-  attune_hours: number;
-  charms: CharmCard[];
-}
-
-/** A charm's SHIELD standing and the raids' last blows (backend tracker/attacks.py). */
+/** The raids' last blows (backend tracker/attacks.py); `negated`: a counter VANGUARD stopped. */
 export interface DefenseState {
-  shield: { until: string; charm: CharmId | null; power: number } | null;
-  events: Array<{ at: string; kind: 'attack' | 'counter' | 'shielded' | 'hushed' | 'veiled'; of?: 'attack' | 'counter'; bits: number; dmg: number; name: string }>;
+  events: Array<{ at: string; kind: 'attack' | 'counter' | 'negated'; of?: 'attack' | 'counter'; bits: number; dmg: number; name: string }>;
 }
-
-/** TYPBOX BANK (backend tracker/bank.py). */
-export type LoanPlan = 'study' | 'standard' | 'emergency';
-
-export interface BankLoan {
-  id: number;
-  plan: LoanPlan;
-  name: string;
-  amount: number;
-  rate_bp: number;
-  grace_days: number;
-  created_at: string;
-  interest_from: string;
-  principal: number;
-  interest: number;
-  owed: number;
-  paid: number;
-  days: number;
-}
-
-export interface BankMove {
-  id: number;
-  kind: 'loan' | 'repay' | 'deposit' | 'withdraw';
-  amount: number;
-  plan: LoanPlan | '';
-  at: string;
-}
-
-export interface BankState {
-  loans: BankLoan[];
-  owed: number;
-  emergency_owed: number;
-  plans: Array<{
-    id: LoanPlan;
-    name: string;
-    rate_bp: number;
-    grace_days: number;
-    limit: number;
-    /** How the limit grows (older servers omit them). */
-    per_hour?: number;
-    cap?: number;
-    open: boolean;
-  }>;
-  vault: {
-    balance: number;
-    interest: number;
-    deposited: number;
-    withdrawn: number;
-    rate_bp: number;
-    day_cap: number;
-    study_minutes: number;
-    /** Logged today so far (older servers omit it). */
-    today_minutes?: number;
-  };
-  /** The last movements, newest first (older servers omit it). */
-  history?: BankMove[];
-  auto_repay: number;
-}
-
-export type BankAction =
-  | { action: 'borrow'; plan: LoanPlan; amount: number }
-  | { action: 'repay'; loan: number; amount: number }
-  | { action: 'deposit' | 'withdraw'; amount: number };
 
 /** A festival (backend tracker/festivals.py); dates are 'MM-DD', every year. */
 export interface Festival {
@@ -709,7 +502,6 @@ export interface BitsShopState {
   /** When the next buff can be bought, while it cools down. */
   /** Buffs still cooling down, by id: when each can be bought again. */
   buff_cooldowns?: Record<string, string>;
-  starlight?: Starlight;
   festival?: {
     active: Festival | null;
     calendar: Festival[];
@@ -727,110 +519,32 @@ export interface BitsShopState {
   /** Older servers omit it. */
   blessings?: BlessingState;
   defense?: DefenseState;
-  bank?: BankState;
 }
 
-/** BLESSINGS (backend tracker/blessings.py). */
+/** BLESSINGS (backend tracker/blessings.py): each bound to one in-progress category. */
 export interface BlessingState {
+  /** Hours logged in all: what opens each blessing. */
   hours: number;
-  worn: string | null;
-  /** How far the worn one has attuned (percent of its effect); older servers omit it. */
-  attunement?: number;
-  /** When it reaches full strength (null once it has). */
-  attuned_at?: string | null;
   /** BITS the blessings have added to the logs so far. */
   earned: number;
+  /** Hours a blessing rests after it is taken off a category. */
+  cooldown_hours: number;
+  /** Open blessings bound to a category right now. */
+  bound: number;
   items: Array<{
     id: string;
     name: string;
     /** The effect in a line. */
     effect: string;
     detail?: string;
-    rank?: Rank;
-    /** How it sits beside a buff or a charm: ANY, BUFFED, UNBUFFED, STARS. */
-    affinity?: 'ANY' | 'BUFFED' | 'UNBUFFED' | 'STARS';
-    /** Hours logged that break its seal. */
+    /** Hours logged that open it. */
     hours: number;
-    /** What each WEAR costs. */
-    price: number;
-    /** What unlocking it costs, once. */
-    unlock_price?: number;
-    /** Hours it rests after coming off. */
-    cooldown?: number;
-    /** When it can be worn again, while it rests. */
-    cooling_until?: string | null;
-    /** Its seal is broken: it can be unlocked. */
-    open?: boolean;
-    /** Unlocked (paid for once): it can be worn. */
-    unlocked: boolean;
+    open: boolean;
+    /** The category it is bound to, or null. */
+    category: { id: number; code: string; name: string; color: string } | null;
+    /** When it can be bound again, while it rests. */
+    cooling_until: string | null;
   }>;
-}
-
-/** One package on the TRADE tab (backend tracker/trade.py). */
-export interface TradeAsset {
-  id: string;
-  ticker: string;
-  name: string;
-  /** Its sector's id (TradeState.sectors); older servers omit it. */
-  sector?: string;
-  kind: string;
-  tagline: string;
-  detail: string;
-  fee_bp: number;
-  trust_bp: number;
-  /** Most principal it can hold; null for no limit. */
-  cap: number | null;
-  price: number;
-  /** The price 24 hours ago: what the day's change is measured against. */
-  day_ago: number;
-  /** The last 24 hours, one price per tick, oldest first. */
-  ticks: number[];
-  /** Past closes, oldest first: [date, close]. */
-  closes: Array<[string, number]>;
-  news: Array<{ at: string; headline: string; up: boolean }>;
-  /** Today's volatility boost while the moon is full. */
-  moon: number | null;
-  position: { units: number; basis: number; value: number };
-}
-
-export interface TradeOrderFill {
-  id: number;
-  asset: string;
-  kind: 'buy' | 'sell';
-  units: number;
-  price: number;
-  bits: number;
-  fee: number;
-  tax: number;
-  at: string;
-}
-
-export interface TradeState {
-  unlocked: boolean;
-  unlock_minutes: number;
-  studied_minutes: number;
-  market_day: string;
-  closes_at: string;
-  next_tick_at: string;
-  tick_seconds: number;
-  ticks_per_day: number;
-  /** The sectors, in the order the market lists them; older servers omit it. */
-  sectors?: Array<{ id: string; name: string }>;
-  /** Positions are counted in `1 / unit` of a unit. */
-  unit: number;
-  tax_pct: number;
-  min_order: number;
-  assets: TradeAsset[];
-  totals: {
-    invested: number;
-    value: number;
-    unrealized: number;
-    realized: number;
-    fees: number;
-    taxes: number;
-  };
-  orders: TradeOrderFill[];
-  bits: BitsSummary;
 }
 
 /** One tier of the shop lineup (furniture.SHOP_ROTATION). */
@@ -956,60 +670,29 @@ export const api = {
   },
   bits: {
     get: async () => apiFetch<BitsShopState>('/bits/'),
-    /** Spends stars on a wish. */
-    starlight: async (use: StarWish | 'festival', itemId?: string) =>
-      apiFetch<BitsShopState>('/bits/starlight/', {
-        method: 'POST',
-        body: JSON.stringify({ use, item_id: itemId }),
-      }),
     /** Ends the running buff early; `refunded` is what came back. */
     cancel: async () =>
       apiFetch<BitsShopState & { refunded: number }>('/bits/cancel/', {
         method: 'POST',
         body: JSON.stringify({}),
       }),
+    /** Binds an open blessing to an in-progress category (free). */
+    bindBlessing: async (id: string, category: number) =>
+      apiFetch<BitsShopState>('/bits/blessing/', {
+        method: 'POST',
+        body: JSON.stringify({ bind: id, category }),
+      }),
+    /** Takes a blessing off its category (free; it then rests). */
+    unbindBlessing: async (id: string) =>
+      apiFetch<BitsShopState>('/bits/blessing/', {
+        method: 'POST',
+        body: JSON.stringify({ unbind: id }),
+      }),
     /** Gives up the running BOSS RAID / RIVAL duel (nothing comes back). */
-    /** Wears a blessing, paying its price (null takes it off; that one then rests); a new one starts attuning. */
-    wearBlessing: async (id: string | null) =>
-      apiFetch<BitsShopState>('/bits/blessing/', {
-        method: 'POST',
-        body: JSON.stringify({ id }),
-      }),
-    /** Unlocks a blessing for good, paying its unlock price once. */
-    unlockBlessing: async (id: string) =>
-      apiFetch<BitsShopState>('/bits/blessing/', {
-        method: 'POST',
-        body: JSON.stringify({ unlock: id }),
-      }),
-    /** Unlocks a STARLIGHT charm for good, paying its unlock price once. */
-    unlockCharm: async (id: CharmId) =>
-      apiFetch<BitsShopState>('/bits/charm/', {
-        method: 'POST',
-        body: JSON.stringify({ unlock: id }),
-      }),
-    /** Puts a STARLIGHT charm on, paying its price (null takes the worn one off; that one then rests). */
-    wearCharm: async (id: CharmId | null) =>
-      apiFetch<BitsShopState>('/bits/charm/', {
-        method: 'POST',
-        body: JSON.stringify({ wear: id }),
-      }),
-    bank: async (body: BankAction) =>
-      apiFetch<BitsShopState>('/bits/bank/', {
-        method: 'POST',
-        body: JSON.stringify(body),
-      }),
     forfeitChallenge: async () =>
       apiFetch<BitsShopState>('/bits/challenge/forfeit/', {
         method: 'POST',
         body: JSON.stringify({}),
-      }),
-    /** The TRADE market, the account's positions and its orders. */
-    trade: async () => apiFetch<TradeState>('/bits/trade/'),
-    /** Fills at the current tick; `shop` keeps the balance everywhere in step. */
-    placeOrder: async (body: { asset: string; side: 'buy' | 'sell'; amount?: number; units?: number | 'all' }) =>
-      apiFetch<TradeState & { order: TradeOrderFill; shop: BitsShopState }>('/bits/trade/', {
-        method: 'POST',
-        body: JSON.stringify(body),
       }),
     /** Starts BITS and MY ROOM over; study logs and categories stay. */
     reset: async () =>
@@ -1181,6 +864,7 @@ export const api = {
         bonus_item?: string;
         blessing_bits?: number;
         blessing?: string;
+        via_timer?: boolean;
         editable_until?: string;
       }>>(`/logs/${query}`);
     },
@@ -1190,6 +874,8 @@ export const api = {
       duration_minutes: number;
       topic: string;
       is_public_to_hub: boolean;
+      /** Committed from the TIMER (stopwatch): CHRONO SYNC and timer-only challenges read it. */
+      via_timer?: boolean;
       /** The CHRONOMETER weather at commit time (STORM RUNNER); optional. */
       weather?: { code: number; temp_c: number; at: number };
     }) => {

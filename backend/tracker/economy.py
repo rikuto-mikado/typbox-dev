@@ -17,13 +17,11 @@ keeps the balance in step automatically. On top of that:
   was cancelled early (cancel_buff);
 - a settled CHALLENGE (challenges.py) credits its payout.
 
-After a buff ends it cools down on its own timer (BUFF_COOLDOWN_HOURS); other buffs can be bought meanwhile. STARLIGHT is worked out from
-the logs: every day with a log no buff paid on is a star, up to STARLIGHT_MAX.
-With STARLIGHT_COST stars on the gauge, a buff that fails its condition keeps
-running in exchange for them, once per buff; stars also buy wishes
-(wishes.py), each charm its own. Only what was spent is stored.
+After a buff ends it cools down on its own timer (BUFF_COOLDOWN_HOURS); other
+buffs can be bought meanwhile. A buff that fails its condition simply ends.
 
-balance = floor(total minutes * 100 / 60) + sum(bonus_bits) + sum(payout) - sum(price - refunded)
+balance = floor(total minutes * 100 / 60) + sum(bonus_bits) + sum(blessing_bits)
+          + sum(payout) - sum(price - refunded)
 
 (A raid's `struck`, what its boss's blows took, no longer leaves the wallet:
 it comes off the raid's bounty instead, see challenges._down_loot.)
@@ -41,7 +39,7 @@ from django.db import transaction
 from django.db.models import F, Q, Sum
 from django.utils import timezone
 
-from . import attacks, bank, blessings, challenges, charms, festival_pass, festivals, wishes
+from . import attacks, blessings, challenges, festival_pass, festivals
 from .collection import collection_state
 from .furniture import (
     FURNITURE,
@@ -54,7 +52,7 @@ from .furniture import (
     shop_lineup,
     validate_layout,
 )
-from .models import BankEntry, BitPurchase, Category, StudyLog, TradeOrder, UserProfile
+from .models import BitPurchase, Category, StudyLog, UserProfile
 from .timezones import get_user_zone
 
 BITS_PER_HOUR = 100
@@ -87,9 +85,14 @@ BUFF_COOLDOWN_HOURS = {
     "lunar_tide": 12,  # it is bought for the moon, not on a schedule
     "weekend_surge": 12,  # over on Sunday night, weekdays free again by Monday noon
     "lucky_byte": 12,
+    "pulse_engine": 12,  # short bursts: back again the next day
+    "coin_flip": 12,
     "mystery_crate": 14,
     "focus_chip": 16,
     "category_lock": 16,
+    "solar_flare": 16,
+    "twilight": 16,
+    "one_shot_contract": 18,
     "night_shift": 18,  # ends in the small hours: free again for the next night
     "early_bird": 20,  # ends at 09:00: free again before the next dawn
     "iron_contract": 24,  # with a signing day on top: a contract every few days
@@ -98,12 +101,6 @@ BUFF_COOLDOWN_HOURS = {
     # weekend has a turn for WEEKEND SURGE, and long sitters rotate buffs.
     "deep_dive": 168,
 }
-
-STARLIGHT_MAX = 14
-STARLIGHT_COST = 7
-# How long after its date a log can still light that day's star.
-STAR_LATE_DAYS = timedelta(days=2)
-
 
 def log_editable_until(log):
     return log.created_at + LOG_EDIT_WINDOW
@@ -128,14 +125,18 @@ def bits_for_minutes(minutes):
 # price, so a buff pays off only for the operator who actually puts the
 # hours in. Listed (and shown in the shop) cheapest first.
 #   window:   'any' | 'night' (commits 22:00-01:59 local) |
-#             'morning' (05:00-08:59 local) | 'weekend' (Sat/Sun local) |
+#             'morning' (05:00-08:59 local) | 'midday' (11:00-15:59 local) |
+#             'evening' (17:00-20:59 local) | 'weekend' (Sat/Sun local) |
 #             'weather' (the commit came with a rain / snow / storm or
 #             sub-zero reading from the CHRONOMETER weather, see
 #             stormy_weather)
 #   expires:  'hours' (that many hours after purchase) | 'weekend' (end of
 #             the coming Sunday) | 'contract' (end of the contract's last day)
 #   per_hour: extra BITS per covered hour of study (minute-capped buffs)
-#   per_use:  flat bonus per qualifying log (use-capped buffs)
+#   per_use:  flat bonus per qualifying log (use-capped buffs), for logs of
+#             min_minutes or more (and at most max_minutes, when set); other
+#             logs earn nothing extra and use nothing up
+#   no_refund: True = cancelling hands nothing back (the stake is forfeit)
 #   category: True = bought for one category and pays only on its logs
 #   crate:    {buff_id: weight}: buying it starts one of those buffs, drawn
 #             at random (the purchase records the crate in `via`)
@@ -155,6 +156,66 @@ BUFFS = {
         "expires": "hours",
         "hours": 48,
         "minutes": 300,
+        "per_hour": 100,
+    },
+    "pulse_engine": {
+        "name": "PULSE ENGINE",
+        "tagline": "+55 per 20–35 min session",
+        "detail": "For 48h, each log between 20 and 35 minutes earns +55 BITS (up to 15 logs, +825). Shorter or longer logs earn nothing extra and use nothing up.",
+        "price": 550,
+        "window": "any",
+        "expires": "hours",
+        "hours": 48,
+        "uses": 15,
+        "min_minutes": 20,
+        "max_minutes": 35,
+        "per_use": 55,
+    },
+    "one_shot_contract": {
+        "name": "ONE-SHOT CONTRACT",
+        "tagline": "One 2.5h session in 24h: pays ×2 — or keeps the stake",
+        "detail": "Commit a single log of 150 minutes or more within 24h to earn +1,200 BITS (twice the stake). Shorter logs don't count. Cancelling refunds nothing.",
+        "price": 600,
+        "window": "any",
+        "expires": "hours",
+        "hours": 24,
+        "uses": 1,
+        "min_minutes": 150,
+        "per_use": 1200,
+        "no_refund": True,
+    },
+    "coin_flip": {
+        "name": "COIN FLIP",
+        "tagline": "50% chance of ×2.5 on each log",
+        "detail": "For 72h, each log has a 1-in-2 chance to pay 2.5× (up to 3h of it counts; up to 12 logs).",
+        "price": 650,
+        "window": "any",
+        "expires": "hours",
+        "hours": 72,
+        "uses": 12,
+        "chance": 0.5,
+        "multiplier": 2.5,
+    },
+    "solar_flare": {
+        "name": "SOLAR FLARE",
+        "tagline": "×2 in the middle of the day",
+        "detail": "For 72h, sessions touching 11:00–16:00 earn +100 BITS/h, up to 10 hours (+1,000).",
+        "price": 700,
+        "window": "midday",
+        "expires": "hours",
+        "hours": 72,
+        "minutes": 600,
+        "per_hour": 100,
+    },
+    "twilight": {
+        "name": "TWILIGHT",
+        "tagline": "×2 in the evening",
+        "detail": "For 72h, sessions touching 17:00–21:00 earn +100 BITS/h, up to 10 hours (+1,000).",
+        "price": 700,
+        "window": "evening",
+        "expires": "hours",
+        "hours": 72,
+        "minutes": 600,
         "per_hour": 100,
     },
     "night_shift": {
@@ -185,7 +246,7 @@ BUFFS = {
     "mystery_crate": {
         "name": "MYSTERY CRATE",
         "tagline": "One random buff — maybe a HYPERDRIVE",
-        "detail": "Opens into one of the other buffs (not CATEGORY LOCK), which starts right away with its usual rules. Rare ones are rare.",
+        "detail": "Opens into one of the other buffs (not CATEGORY LOCK or a contract), which starts right away with its usual rules. Rare ones are rare.",
         "price": 700,
         "window": "any",
         "expires": "hours",
@@ -197,6 +258,10 @@ BUFFS = {
             "focus_chip": 12,
             "weekend_surge": 8,
             "lucky_byte": 8,
+            "solar_flare": 10,
+            "twilight": 10,
+            "pulse_engine": 10,
+            "coin_flip": 8,
             "deep_dive": 5,
             "hyperdrive": 2,
         },
@@ -302,6 +367,7 @@ BUFFS = {
         "window": "any",
         "expires": "contract",
         "contract": {"days": 3, "min_minutes": 300, "multiplier": 2},
+        "no_refund": True,
     },
     "hyperdrive": {
         "name": "HYPERDRIVE",
@@ -507,6 +573,10 @@ def _in_window(user, spec, now, weather=None):
         return local.hour >= 22 or local.hour < 2
     if spec["window"] == "morning":
         return 5 <= local.hour < 9
+    if spec["window"] == "midday":
+        return 11 <= local.hour < 16
+    if spec["window"] == "evening":
+        return 17 <= local.hour < 21
     if spec["window"] == "weekend":
         return local.weekday() >= 5
     return False
@@ -609,8 +679,9 @@ def _short_days(purchase, spec, now):
 
 
 def _misses(purchase, now):
-    """The days a running buff has failed its condition on and STARLIGHT has
-    not covered, as 'YYYY-MM-DD'."""
+    """The days a running buff has failed its condition on, as 'YYYY-MM-DD'.
+    (A day in state['covered'] was saved under the old STARLIGHT GUARD and
+    stays saved.)"""
     spec = spec_of(purchase)
     if "contract" in spec:
         return [d["date"] for d in contract_days(purchase, now) if d["state"] == "failed"]
@@ -624,44 +695,14 @@ def _misses(purchase, now):
     return [day for day in missed if day not in covered]
 
 
-def _spend_starlight(buff, covering, now):
-    """Pays STARLIGHT_COST stars to keep `buff` running past one failure, if
-    the gauge can and this buff hasn't been saved before. Returns whether it
-    did."""
-    with transaction.atomic():
-        profile, _ = UserProfile.objects.select_for_update().get_or_create(user=buff.user)
-        locked = BitPurchase.objects.select_for_update().filter(pk=buff.pk).first()
-        if locked is None:
-            return False
-        state = dict(locked.state or {})
-        if state.get("closed") or state.get("covered"):
-            return False
-        # The worn charm's GUARD, once it has settled in (charms.py).
-        charm = charms.worn_now(buff.user, now, profile)
-        if not charm or not charms.attuned(profile, charm, now):
-            return False
-        guard = charms.CHARMS[charm]["guard"]
-        if guard is None or not charms.take_stars(profile, charm, guard, now):
-            return False
-        state["covered"] = [covering]
-        locked.state = state
-        locked.save(update_fields=["state"])
-        profile.last_guard = {"at": now.isoformat(), "name": spec_of(locked)["name"]}
-        profile.save(update_fields=["last_guard"])
-    buff.state = state
-    return True
-
-
 def buff_cooldown(purchase):
     return timedelta(hours=BUFF_COOLDOWN_HOURS.get(purchase.item_id, DEFAULT_BUFF_COOLDOWN_HOURS))
 
 
-def _cooling_until(row, now, wait=None, glows=()):
+def _cooling_until(row, now, wait=None):
     """When this bought buff stops holding its own card back, or None. One cancelled
     before it paid on any log leaves no cooldown, nor does a used-up buff from
-    before its end was recorded. `wait` is the wait to use, if not its own;
-    each AFTERGLOW in `glows` (wishes.py) wished while it cooled takes
-    AFTERGLOW_HOURS off."""
+    before its end was recorded. `wait` is the wait to use, if not its own."""
     state = row.state or {}
     if state.get("no_cooldown"):
         return None
@@ -672,11 +713,7 @@ def _cooling_until(row, now, wait=None, glows=()):
         ended = row.expires_at
     else:
         return None
-    until = ended + (wait or buff_cooldown(row))
-    for glow in glows:
-        if ended <= glow < until:
-            until -= timedelta(hours=wishes.AFTERGLOW_HOURS)
-    return until
+    return ended + (wait or buff_cooldown(row))
 
 
 def _buff_rows(user):
@@ -689,7 +726,6 @@ def buff_cooldowns(user, now=None):
     are listed. A MYSTERY CRATE keeps a timer of its own, next to the one of the
     buff it opened into."""
     now = now or timezone.now()
-    glows = wishes.afterglows(UserProfile.objects.filter(user=user).first())
     seen, out = set(), {}
     for row in _buff_rows(user):
         for key in {row.item_id, row.via} - {""}:
@@ -697,79 +733,10 @@ def buff_cooldowns(user, now=None):
                 continue
             seen.add(key)
             wait = None if key == row.item_id else timedelta(hours=BUFF_COOLDOWN_HOURS[key])
-            until = _cooling_until(row, now, wait, glows)
+            until = _cooling_until(row, now, wait)
             if until is not None and until > now:
                 out[key] = until
     return out
-
-
-def _lights_a_star(log_date, created_at, zone):
-    """Whether a log can light its day: committed around that date, so a day
-    can't be lit after the fact by back-dating. Backups keep commit times."""
-    committed = timezone.localtime(created_at, zone).date()
-    return log_date - timedelta(days=1) <= committed <= log_date + STAR_LATE_DAYS
-
-
-def star_days(user, now=None):
-    """The days the worn charm (ASTRA by default) lit, oldest first. See charms.py."""
-    profile = UserProfile.objects.filter(user=user).first()
-    charm = _shown_charm(user, now or timezone.now(), profile)
-    return [day for day, _ in charms.star_days(user, charm, now, profile)]
-
-
-def _shown_charm(user, now, profile):
-    """The charm whose gauge the STARLIGHT card shows: the worn one, or the
-    last one worn when none is."""
-    worn = charms.worn_now(user, now, profile)
-    if worn:
-        return worn
-    for entry in reversed((profile.charm_log if profile else []) or []):
-        if isinstance(entry, dict) and entry.get("charm") in charms.CHARMS:
-            return entry["charm"]
-    return charms.DEFAULT
-
-
-def star_lit_by(log, now=None):
-    """[{charm, name, stars, max, added, held}] for every charm whose day this
-    new log was the one to light (each counts its own way), or None. `held`:
-    the user has worn it (the others are marked on the log, not announced)."""
-    now = now or timezone.now()
-    local = _local_now(log.user, now)
-    if log.date > local.date() or not _lights_a_star(log.date, log.created_at, local.tzinfo):
-        return None
-    profile = UserProfile.objects.filter(user=log.user).first()
-    lit = []
-    held = charms.held(log.user)
-    for charm in charms.CHARMS:
-        days = dict(charms.star_days(log.user, charm, now, profile))
-        if log.date not in days:
-            continue
-        if log.date in dict(charms.star_days(log.user, charm, now, profile, exclude=log.pk)):
-            continue
-        spec = charms.CHARMS[charm]
-        lit.append(
-            {
-                "charm": charm,
-                "name": spec["name"],
-                "stars": charms.star_count(log.user, charm, now, profile),
-                "max": spec["max"],
-                "added": days[log.date],
-                "held": charm in held,
-            }
-        )
-    return lit or None
-
-
-class StarlightError(Exception):
-    pass
-
-
-# What ASTRA's stars buy, besides saving a buff (every charm's wishes and
-# their costs: wishes.py). Nothing here pays BITS.
-STAR_USES = {"reroll": 2, "omen": 3, "festival": 5}
-CRATE_TURN_HOURS = 6
-
-
 
 
 def festival_state(user, now=None):
@@ -784,89 +751,11 @@ def festival_state(user, now=None):
     }
 
 
-def crate_turns_at(user, now):
-    """When MYSTERY CRATE next changes: every 6 hours on the user's clock."""
-    local = _local_now(user, now)
-    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight + timedelta(hours=(local.hour // CRATE_TURN_HOURS + 1) * CRATE_TURN_HOURS)
-
-
-def _live_omen(profile, now):
-    """The buff the stars saw in this turn's crate, or "" once it has changed."""
-    if not profile or not profile.crate_omen or not profile.crate_omen_until:
-        return ""
-    return profile.crate_omen if profile.crate_omen_until > now else ""
-
-
-def _crate_rests_past_turn(user, now):
-    """An omen would be gone before this crate could be bought."""
-    until = buff_cooldowns(user, now).get("mystery_crate")
-    return bool(until and until >= crate_turns_at(user, now))
-
-
-def use_starlight(user, use, now=None, item_id=None):
-    """Spends stars on a wish (wishes.py), or raises StarlightError."""
-    from . import wishes
-
-    try:
-        return wishes.grant(user, use, now, item_id)
-    except wishes.WishError as exc:
-        raise StarlightError(str(exc))
-
-
-def serialize_starlight(user, now=None):
-    from . import wishes
-
-    now = now or timezone.now()
-    profile = UserProfile.objects.filter(user=user).first()
-    charm = _shown_charm(user, now, profile)
-    spec = charms.CHARMS[charm]
-    days = [day for day, _ in charms.star_days(user, charm, now, profile)]
-    stars = charms.star_count(user, charm, now, profile)
-    omen = _live_omen(profile, now)
-    # A MIST OMEN only says whether it's rare.
-    hint = wishes.omen_hint(profile, now) if profile else None
-    worn = charms.worn_now(user, now, profile)
-    wished = wishes.serialize(user, now, profile)
-    ready = bool(worn) and (charms.attuned(profile, worn, now) if profile else True)
-    guard, shield = spec["guard"], spec["shield"]
-    return {
-        "charm": charm,
-        "worn": worn == charm,
-        "attuned": ready,
-        "stars": stars,
-        "max": spec["max"],
-        # A charm with no GUARD shows no studs (its cost is past the gauge).
-        "cost": guard if guard is not None else spec["max"] + 1,
-        "has_guard": guard is not None,
-        "shield_cost": shield["cost"] if shield else None,
-        # The insurance works only for a worn, settled-in charm.
-        "guard_on": ready and guard is not None and stars >= guard,
-        "shield_on": ready and shield is not None and stars >= shield["cost"],
-        # The log that lit each day, for each charm held (the log list's marks).
-        "lit_logs": {str(pk): ids for pk, ids in charms.lit_logs(user, now, profile).items()},
-        "days": [day.isoformat() for day in days],
-        "last_guard": (profile.last_guard if profile else {}) or None,
-        # Today's cost of each of the worn charm's wishes, and the FESTIVAL's.
-        "uses": {**{w["id"]: w["cost"] for w in wished["list"]}, "festival": wished["festival"]},
-        "wishes": wished,
-        "omen": BUFFS[omen]["name"] if omen and not hint else None,
-        "omen_id": omen if omen and not hint else None,
-        "omen_hint": hint,
-        "omen_live": bool(omen),
-        # A reading keeps the end it was given, even if the time zone moved since.
-        "crate_turns_at": profile.crate_omen_until if omen else crate_turns_at(user, now),
-        "omen_too_late": _crate_rests_past_turn(user, now),
-        "charms": charms.serialize(user, now, profile),
-    }
-
-
 def active_buff(user, now=None):
     """The user's live buff purchase, or None. A buff whose condition has
     failed (IRON CONTRACT's missed day, EARLY BIRD's missed morning,
     HYPERDRIVE's short day) is closed here: it ends, what is left of it is
-    lost, and the buff slot is free again, unless STARLIGHT covers the one
-    failure."""
+    lost, and the buff slot is free again."""
     now = now or timezone.now()
     buff = (
         BitPurchase.objects.filter(
@@ -880,26 +769,21 @@ def active_buff(user, now=None):
     )
     if buff is None:
         return None
-    if _misses(buff, now) and not _rescue_or_close(buff, now):
+    if _misses(buff, now) and not _still_running(buff, now):
         return None
     return buff
 
 
-def _rescue_or_close(buff, now):
-    """A buff seen failing: STARLIGHT covers it or it ends. Returns whether it
-    is still running. Decided again under the locks, since another request may
-    have got here first: having just covered this failure, say."""
+def _still_running(buff, now):
+    """A buff seen failing ends. Decided again under the locks, since another
+    request may have got here first. Returns whether it is still running."""
     with transaction.atomic():
         UserProfile.objects.select_for_update().get_or_create(user=buff.user)
         locked = BitPurchase.objects.select_for_update().filter(pk=buff.pk).first()
         if locked is None or (locked.state or {}).get("closed"):
             return False
         buff.state = locked.state
-        misses = _misses(locked, now)
-        if not misses:
-            return True
-        # Two failures at once are past saving, so no stars go on them.
-        if len(misses) == 1 and _spend_starlight(buff, misses[0], now):
+        if not _misses(locked, now):
             return True
         BitPurchase.objects.filter(pk=buff.pk, expires_at__gt=now).update(
             expires_at=now, state={**(locked.state or {}), "closed": True}
@@ -1069,9 +953,8 @@ def apply_buff_to_new_log(log, now=None, weather=None):
             _seal_contract(buff, spec, log, now)
             return
         if spec.get("break_under") and log.duration_minutes < spec["break_under"]:
-            # FOCUS CHIP burns out on a short log, unless STARLIGHT covers it.
-            if buff.expires_at <= now or not _spend_starlight(buff, "short-log", now):
-                _close(buff, now)
+            # FOCUS CHIP burns out on a short log.
+            _close(buff, now)
             return
         moment = _window_moment(log, buff, spec, now, weather)
         if moment is None:
@@ -1128,6 +1011,8 @@ def apply_buff_to_new_log(log, now=None, weather=None):
         elif "per_use" in spec:
             if log.duration_minutes < spec.get("min_minutes", 0):
                 return
+            if "max_minutes" in spec and log.duration_minutes > spec["max_minutes"]:
+                return
             bonus = spec["per_use"]
             buff.remaining_uses -= 1
             draw["uses"] = 1
@@ -1135,7 +1020,7 @@ def apply_buff_to_new_log(log, now=None, weather=None):
             buff.remaining_uses -= 1
             if random.random() < spec["chance"]:
                 counted = min(log.duration_minutes, MAX_BONUS_MINUTES_PER_LOG)
-                bonus = bits_for_minutes(counted) * (spec["multiplier"] - 1)
+                bonus = round(bits_for_minutes(counted) * (spec["multiplier"] - 1))
 
         buff.bonus_earned += bonus
         state["draws"] = {
@@ -1203,27 +1088,19 @@ def bits_summary(user):
     purchases = user.bit_purchases.aggregate(
         total=Sum(F("price") - F("refunded")), payouts=Sum("payout")
     )
+    # Every purchase row is spent. The retired charm / blessing rows were
+    # refunded by deleting them (migration 0042).
     spent = purchases["total"] or 0
     payouts = purchases["payouts"] or 0
-    # TRADE (trade.py): what buys took out and sales put back.
-    traded = user.trade_orders.aggregate(total=Sum("bits"))["total"] or 0
     # BLESSINGS (blessings.py) add theirs on the logs too.
     earned = bits_for_minutes(logs["minutes"] or 0) + (logs["bonus"] or 0) + (logs["blessed"] or 0) + payouts
-    # TYPBOX BANK (bank.py): loans and withdrawals in, repayments and deposits out.
-    banked = bank.ledger_flow(user)
     return {
-        "balance": earned - spent + traded + banked,
+        "balance": earned - spent,
         "earned": earned,
         "spent": spent,
         # Challenge payouts (part of earned): the client adds them to the
         # balance it derives from the logs.
         "payouts": payouts,
-        # TRADE's net flow (negative while more is invested than came back);
-        # the client adds it as well.
-        "trade": traded,
-        # TYPBOX BANK's net flow (loans and withdrawals in, repayments and
-        # deposits out): the VAULT is not in the wallet, so the client adds it too.
-        "bank": banked,
         "per_hour": BITS_PER_HOUR,
     }
 
@@ -1289,12 +1166,8 @@ def serialize_buff(purchase):
             else None
         ),
         "rate_now": lunar_rate(spec, timezone.now()) if spec.get("lunar") else None,
+        "no_refund": bool(spec.get("no_refund")),
         "status": buff_status(purchase, spec, timezone.now()),
-        # STARLIGHT: whether a failure can be covered, and whether one was.
-        "guardable": any(
-            key in spec for key in ("contract", "mornings", "daily_min", "break_under")
-        ),
-        "guarded": bool((purchase.state or {}).get("covered")),
     }
 
 
@@ -1342,7 +1215,12 @@ def break_even(spec):
             night += 1
         return f"ON NIGHT {night}, AT 3H A NIGHT"
     if "per_use" in spec:
-        return f"{math.ceil(price / spec['per_use'])} LOGS OF {spec['min_minutes']}M+"
+        logs = math.ceil(price / spec["per_use"])
+        if "max_minutes" in spec:
+            return f"{logs} LOGS OF {spec['min_minutes']}\u2013{spec['max_minutes']}M"
+        if logs == 1:
+            return f"1 LOG OF {spec['min_minutes']}M+"
+        return f"{logs} LOGS OF {spec['min_minutes']}M+"
     if "chance" in spec:
         per_hour = 100 * spec["chance"] * (spec["multiplier"] - 1)
         return f"ABOUT {math.ceil(price / per_hour)}H, ON AVERAGE"
@@ -1374,6 +1252,18 @@ def buff_timing(user, spec, now):
         note = "Pays on sessions that touch 22:00\u201302:00. After midnight still counts as the night before."
         if 2 <= local.hour < 22:
             state, starts = "later", "TONIGHT 22:00"
+    elif spec["window"] == "midday":
+        note = "Pays on sessions that touch 11:00\u201316:00."
+        if local.hour >= 16:
+            state, starts = "later", "TOMORROW 11:00"
+        elif local.hour < 11:
+            state, starts = "later", "TODAY 11:00"
+    elif spec["window"] == "evening":
+        note = "Pays on sessions that touch 17:00\u201321:00."
+        if local.hour >= 21:
+            state, starts = "later", "TOMORROW 17:00"
+        elif local.hour < 17:
+            state, starts = "later", "TODAY 17:00"
     elif spec["window"] == "weekend":
         note = "Pays on Saturday and Sunday only, by the time you commit."
         if local.weekday() < 5:
@@ -1398,6 +1288,7 @@ def serialize_buff_offer(item_id, spec):
         "max_bonus": max_bonus(spec),
         "break_even": break_even(spec),
         "needs_category": bool(spec.get("category")),
+        "no_refund": bool(spec.get("no_refund")),
         "cooldown_hours": BUFF_COOLDOWN_HOURS.get(item_id),
         "odds": crate_odds(spec) if "crate" in spec else None,
         "contract": spec.get("contract"),
@@ -1415,7 +1306,6 @@ def shop_state(user, now=None):
         "bits": bits_summary(user),
         "active_buff": serialize_buff(active_buff(user, now)),
         "buff_cooldowns": buff_cooldowns(user, now),
-        "starlight": serialize_starlight(user),
         "festival": festival_state(user, now),
         "buffs": [
             {**serialize_buff_offer(item_id, spec), "timing": buff_timing(user, spec, now)}
@@ -1425,10 +1315,9 @@ def shop_state(user, now=None):
         "challenges": challenges.offers(user, now),
         "last_challenge": challenges.last_result(user, now),
         "collection": collection_state(user),
-        "blessings": blessings.state(user),
-        # ATTACKS (attacks.py): a SHIELD up, the last blows; TYPBOX BANK (bank.py).
+        "blessings": blessings.state(user, now),
+        # ATTACKS (attacks.py): the last blows the raids dealt.
         "defense": attacks.serialize(user, now),
-        "bank": bank.serialize(user, now),
     }
 
 
@@ -1456,6 +1345,8 @@ def remaining_share(purchase):
 
 
 def refund_amount(purchase):
+    if spec_of(purchase).get("no_refund"):
+        return 0
     left, total = remaining_share(purchase)
     return purchase.price * left * REFUND_NUMERATOR // (total * REFUND_DENOMINATOR)
 
@@ -1486,8 +1377,8 @@ def reset_economy(user):
     category: all purchases (buffs and furniture, so a running buff too) are
     dropped, buff bonuses are taken off the logs and MY ROOM goes back to
     an empty room (all five rooms and their SAVEs, and the shop reserve).
-    What was spent of STARLIGHT is forgotten, and the bonuses going means every
-    day with a log lights again. The balance falls back to the base rate for the hours
+    BLESSINGS come off their categories, with no rest owed. The balance falls
+    back to the base rate for the hours
     already logged, plus what the logs still earn: the FESTIVAL PASS steps.
     Returns (purchases deleted, logs whose bonus was cleared).
     """
@@ -1496,30 +1387,17 @@ def reset_economy(user):
         # the far side of the reset.
         profile, _ = UserProfile.objects.select_for_update().get_or_create(user=user)
         deleted, _ = BitPurchase.objects.filter(user=user).delete()
-        # TRADE goes too: positions and sales.
-        TradeOrder.objects.filter(user=user).delete()
-        profile.star_spends = []
-        profile.last_guard = {}
-        profile.crate_omen = ""
-        # CHARMS come off (none is worn at the start), and the SHIELDs
-        # with the raids they stood against; TYPBOX BANK forgets the account.
-        profile.charm = ""
-        profile.charm_log = []
-        profile.shields = []
-        profile.save(update_fields=["star_spends", "last_guard", "crate_omen", "charm", "charm_log", "shields"])
-        BankEntry.objects.filter(user=user).delete()
         cleared = (
             StudyLog.objects.filter(user=user)
             .filter(Q(bonus_bits__gt=0) | ~Q(bonus_item=""))
             .update(bonus_bits=0, bonus_item="")
         )
-        # BLESSINGS go like any purchase (bought ones are among the rows
-        # deleted above), and their bonuses with the buffs'.
-        UserProfile.objects.filter(pk=profile.pk).update(blessing="", blessing_since=None)
+        # BLESSINGS come off, and their bonuses go with the buffs'.
+        UserProfile.objects.filter(pk=profile.pk).update(blessing_bindings={}, blessing_cooldowns={})
         (
             StudyLog.objects.filter(user=user)
             .filter(Q(blessing_bits__gt=0) | ~Q(blessing=""))
-            .update(blessing_bits=0, blessing="", blessing_pct=100)
+            .update(blessing_bits=0, blessing="")
         )
         if (
             profile.room_layout
@@ -1557,8 +1435,6 @@ def buy(user, item_id, now=None, category_id=None, category_ids=None):
     LOCK needs `category_id`: one of the user's own in-progress categories.
     HYDRA takes `category_ids` (challenges.start)."""
     now = now or timezone.now()
-    # Nothing else while TYPBOX BANK's emergency loan is owed.
-    bank.check_not_in_debt(user, now)
     if item_id in STARTER_PACKS:
         return _buy_starter_pack(user, item_id)
     if item_id in FURNITURE:
@@ -1595,12 +1471,7 @@ def buy(user, item_id, now=None, category_id=None, category_ids=None):
         runs, run_spec = item_id, spec
         if "crate" in spec:
             via = item_id
-            # The stars may already have told what is inside.
-            profile = UserProfile.objects.get(user=user)
-            runs = _live_omen(profile, now) or roll_crate(spec)
-            if profile.crate_omen:
-                profile.crate_omen = ""
-                profile.save(update_fields=["crate_omen"])
+            runs = roll_crate(spec)
             run_spec = BUFFS[runs]
         return BitPurchase.objects.create(
             user=user,

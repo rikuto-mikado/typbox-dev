@@ -1,7 +1,7 @@
 // MY ROOM art pack: DOORS & WINDOWS: the way in and the view out. Doors and
 // windows hang on the wall rows; windows show the hour and the weather
 // (night, rain, snow) like the other windows. Also the things by the door:
-// a bench, a mat, a key box, the intercom. Recolourable parts use S slots.
+// a bench, a mat, a key box. Recolourable parts use S slots.
 import { C, disc, S, type Art, type ArtEnv, type Painter } from './roomPaint';
 
 /** A patch of sky that follows the hour and the CHRONOMETER weather. */
@@ -64,20 +64,6 @@ export const DOORS_ART: Record<string, Art> = {
     for (let x = 1; x < 23; x += 4) p.rect(x, 1, 1, 14, C.walnut3);
     for (let y = 1; y < 15; y += 4) p.rect(1, y, 22, 1, C.walnut3);
     p.rect(11, 0, 2, 16, C.walnut);
-  },
-  light_switch: (p, { on }) => {
-    p.rect(2, 1, 4, 6, C.white);
-    p.rect(2, 1, 4, 1, '#ffffff');
-    p.rect(2, 6, 4, 1, C.paper2);
-    p.rect(3, on ? 2 : 4, 2, 2, C.paper2);
-  },
-  intercom: (p) => {
-    p.rect(1, 0, 6, 8, C.white);
-    p.rect(2, 1, 4, 3, C.ink2);
-    p.rect(2, 1, 4, 1, '#334155');
-    for (let x = 2; x < 6; x += 2) p.px(x, 5, C.metal2);
-    p.rect(2, 6, 4, 1, C.metal);
-    p.px(5, 5, '#4ade80');
   },
   genkan_bench: (p) => {
     p.rect(0, 2, 16, 2, S.w3);

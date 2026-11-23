@@ -153,24 +153,6 @@ export const KITCHENETTE_ART: Record<string, Art> = {
     p.px(0, 15, C.ink2);
     p.px(7, 15, C.ink2);
   },
-  water_case: (p) => {
-    for (let x = 0; x < 8; x += 2) {
-      p.rect(x, 1, 2, 3, '#bae6fd');
-      p.px(x, 0, '#60a5fa');
-      p.rect(x, 2, 2, 1, '#38bdf8');
-    }
-    p.rect(0, 4, 8, 4, C.cork);
-    p.rect(0, 4, 8, 1, C.cork2);
-    p.rect(2, 5, 4, 2, C.sky2);
-  },
-  rice_bag: (p) => {
-    p.rect(1, 0, 6, 1, C.paper2);
-    p.rect(0, 1, 8, 7, C.white);
-    p.rect(0, 1, 1, 7, C.paper);
-    p.rect(2, 3, 4, 3, C.red);
-    p.rect(3, 4, 2, 1, C.white);
-    p.rect(1, 7, 6, 1, C.paper2);
-  },
   veggie_crate: (p) => {
     p.rect(1, 1, 2, 2, C.orange);
     p.px(2, 0, C.leaf);
@@ -194,14 +176,6 @@ export const KITCHENETTE_ART: Record<string, Art> = {
     }
     p.rect(1, 1, 2, 1, C.white);
     p.rect(11, 1, 2, 1, '#7dd3fc');
-  },
-  trash_sorter: (p) => {
-    p.rect(1, 2, 6, 2, S.m3);
-    p.rect(2, 1, 4, 1, S.m);
-    p.rect(1, 4, 6, 11, S.m);
-    p.rect(1, 4, 1, 11, S.m3);
-    p.rect(6, 4, 1, 11, S.m2);
-    p.rect(3, 15, 3, 1, C.ink3);
   },
   step_stool: (p) => {
     p.rect(0, 2, 8, 2, S.a);
@@ -375,15 +349,6 @@ export const KITCHENETTE_ART: Record<string, Art> = {
       p.px(Math.floor(x), Math.floor(y), S.a2);
     }
   },
-  range_hood: (p, { on }) => {
-    p.rect(5, 0, 6, 3, S.m2);
-    p.rect(1, 3, 14, 3, S.m);
-    p.rect(1, 3, 14, 1, S.m3);
-    p.rect(0, 6, 16, 1, S.m2);
-    p.rect(2, 4, 3, 1, C.ink3);
-    p.rect(3, 7, 3, 1, on ? C.glow : C.ink3);
-    p.rect(10, 7, 3, 1, on ? C.glow : C.ink3);
-  },
   dried_herbs: (p) => {
     p.rect(0, 0, 16, 1, C.wood2);
     for (const [x, c, c2] of [
@@ -419,16 +384,6 @@ export const KITCHENETTE_ART: Record<string, Art> = {
     p.rect(14, 4, 2, 2, C.white);
     p.rect(0, 6, 16, 2, S.w);
     p.rect(0, 6, 16, 1, S.w3);
-  },
-  // -------------------------------------------------------------- floor
-  pickle_crock: (p) => {
-    p.rect(2, 0, 4, 1, C.cork);
-    p.rect(1, 1, 6, 1, '#7c4a2d');
-    p.rect(0, 2, 8, 6, '#a16207');
-    p.rect(0, 2, 8, 1, '#ca8a04');
-    p.rect(1, 3, 1, 4, '#ca8a04');
-    p.rect(3, 4, 3, 2, C.paper);
-    p.rect(4, 4, 1, 2, C.red);
   },
   picnic_basket: (p) => {
     p.rect(2, 0, 4, 1, C.wood2);

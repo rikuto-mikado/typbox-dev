@@ -1,5 +1,5 @@
 // MY ROOM art pack: STREET FINDS, brought home: plastic crates, a stall
-// stool, a string of lanterns and the cables everyone ends up with.
+// stool and a string of lanterns.
 // Recolourable parts use the S slots (roomPaint.ts): a = lantern colour,
 // b = plastic, m = metal casing.
 import { box, C, S, type Art } from './roomPaint';
@@ -11,26 +11,6 @@ export const CYBER_STREET_ART: Record<string, Art> = {
     p.rect(1, 3, 1, 5, S.b2);
     p.rect(6, 3, 1, 5, S.b2);
     p.rect(2, 5, 4, 1, S.b2);
-  },
-  cyber_cable_mess: (p) => {
-    // cable clamp on the wall
-    p.rect(3, 0, 26, 2, C.ink3);
-    p.rect(3, 0, 26, 1, C.metal3);
-    // thick loops hanging from it
-    const loop = (x: number, w: number, depth: number, c: string) => {
-      p.rect(x, 2, 1, depth, c);
-      p.rect(x + w, 2, 1, depth, c);
-      p.rect(x + 1, 2 + depth, w - 1, 1, c);
-    };
-    loop(2, 10, 3, S.a);
-    loop(9, 12, 5, S.b);
-    loop(18, 9, 2, S.a2);
-    loop(24, 6, 4, S.b2);
-    // connectors and a warning tag
-    p.rect(13, 7, 2, 1, C.amber);
-    p.rect(1, 4, 2, 2, C.ink2);
-    p.px(1, 5, C.leaf3);
-    p.rect(28, 5, 2, 2, C.amber);
   },
   cyber_crates: (p) => {
     for (const [x, y, w, h] of [

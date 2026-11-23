@@ -601,6 +601,7 @@ class StudyLogSerializer(serializers.ModelSerializer):
             'bonus_item',
             'blessing_bits',
             'blessing',
+            'via_timer',
             'editable_until',
             'created_at',
             'updated_at',

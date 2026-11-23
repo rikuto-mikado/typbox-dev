@@ -48,9 +48,7 @@ import {
   ArrowUpRight,
   Armchair,
 } from 'lucide-react';
-import { api, apiFetch, ApiError, getAccessToken, type ActiveChallenge, type BitsActiveBuff, type BitsShopState, type ChallengeHit, type CharmId, type Starlight, type StarLit } from './api';
-import { CharmIcon } from './AstraCharm';
-import { CHARM_ACCENT, CHARM_INK } from './starCharm';
+import { api, apiFetch, ApiError, getAccessToken, type ActiveChallenge, type BitsActiveBuff, type BitsShopState, type ChallengeHit } from './api';
 import { ChallengeTicker, FestivalStrip } from './ChallengePanel';
 import { TypboxLogo } from './TypboxLogo';
 import { SideNav, type MainView } from './SideNav';
@@ -69,7 +67,6 @@ import { HeaderLoadout, type LoadoutSlot } from './HeaderLoadout';
 import { BitsShopModal, type ShopTab } from './BitsShopModal';
 import { MyRoomPanel } from './MyRoomPanel';
 import { blockedByDemo, DEMO_BLOCKED_EVENT, enterDemo, isDemo } from './demo';
-import { Glint } from './StarlightSky';
 import { DashboardKpis } from './DashboardKpis';
 import { CategoryEditor } from './CategoryEditor';
 import { ColorSwatchGrid } from './ColorSwatchGrid';
@@ -220,7 +217,7 @@ export interface StudyLog {
   bonusBits?: number;
   /** The buff that paid it (economy.BUFFS id). */
   bonusItem?: string;
-  /** What the worn blessing added, and which (blessings.py). */
+  /** What the blessing bound to its category added, and which (blessings.py). */
   blessingBits?: number;
   blessing?: string;
   /** Past this the server refuses edits and deletes (the row shows a seal). */
@@ -231,9 +228,6 @@ const isLogLocked = (log: StudyLog): boolean =>
   log.editableUntil !== undefined && Date.now() >= Date.parse(log.editableUntil);
 
 const COMMIT_CONFIRM_MS = 5000;
-const STARLIGHT_SEEN_KEY = 'typbox_starlight_seen';
-const STARLIGHT_NEWS_MS = 3 * 86_400_000;
-const STARLIGHT_MAX = 14;
 
 export interface AuthUser {
   id: number;
@@ -410,11 +404,14 @@ interface ToastItem {
   message?: string;
   /** Optional inline button, e.g. UNDO; clicking it also dismisses the toast. */
   action?: ToastAction;
-  /** A toast of its own colour and mark (a STARLIGHT charm's star). */
+  /** A toast of its own colour and mark. */
   look?: { accent: string; icon: React.ReactNode };
 }
 
 const TOAST_DURATION_MS = 3600;
+
+/** The amber BITS look: earned-on-commit toasts and boss-raid loot. */
+const BITS_TOAST_LOOK: ToastItem['look'] = { accent: '#fbbf24', icon: <BitShard className="w-4 h-4" /> };
 
 const ToastStack: React.FC<{
   toasts: ToastItem[];
@@ -917,15 +914,13 @@ export default function App() {
 
   const [dataLoading, setDataLoading] = useState<boolean>(false);
   // Earned BITS follow the loaded logs so the header moves the instant a log
-  // commits; spending, challenge payouts, TRADE and TYPBOX BANK (loans in,
-  // VAULT deposits out) come from the server (bits.ts mirrors economy.py).
+  // commits; spending and challenge payouts come from the server (bits.ts
+  // mirrors economy.py).
   const bitsBalance = useMemo(
     () =>
       bitsForMinutes(logs.reduce((sum, l) => sum + l.durationMinutes, 0)) +
       logs.reduce((sum, l) => sum + (l.bonusBits ?? 0) + (l.blessingBits ?? 0), 0) +
-      (user?.bits?.payouts ?? 0) +
-      (user?.bits?.trade ?? 0) +
-      (user?.bits?.bank ?? 0) -
+      (user?.bits?.payouts ?? 0) -
       (user?.bits?.spent ?? 0),
     [logs, user]
   );
@@ -1121,20 +1116,11 @@ export default function App() {
     userId: number;
     buff: BitsActiveBuff | null;
     challenge: ActiveChallenge | null;
-    starlight?: Starlight;
     festival?: BitsShopState['festival'];
-    blessings?: BitsShopState['blessings'];
   } | null>(null);
   const activeBuff = user && buffState?.userId === user.id ? buffState.buff : null;
   const activeChallenge = user && buffState?.userId === user.id ? buffState.challenge : null;
-  const starlight = user && buffState?.userId === user.id ? buffState.starlight : undefined;
   const festivalState = user && buffState?.userId === user.id ? buffState.festival : undefined;
-  // The worn blessing, for the header's loadout.
-  const blessingState = user && buffState?.userId === user.id ? buffState.blessings : undefined;
-  const wornBlessing = useMemo(() => {
-    const item = blessingState?.items.find((b) => b.id === blessingState.worn);
-    return item ? { id: item.id, name: item.name, effect: item.effect, attunement: blessingState?.attunement ?? 100 } : null;
-  }, [blessingState]);
   /** Adopts a fresh /bits/ answer: the running buff and challenge, and the
    *  server's spent / payouts (a settled challenge changes the balance). */
   // Bumped when the FESTIVAL PASS opens something, for what reads its rewards.
@@ -1146,9 +1132,7 @@ export default function App() {
       userId,
       buff: state.active_buff,
       challenge: state.active_challenge ?? null,
-      starlight: state.starlight,
       festival: state.festival,
-      blessings: state.blessings,
     });
     setUser((prev) => {
       if (!prev || prev.id !== userId) return prev;
@@ -1156,9 +1140,7 @@ export default function App() {
       if (
         cur &&
         cur.spent === state.bits.spent &&
-        (cur.payouts ?? 0) === (state.bits.payouts ?? 0) &&
-        (cur.trade ?? 0) === (state.bits.trade ?? 0) &&
-        (cur.bank ?? 0) === (state.bits.bank ?? 0)
+        (cur.payouts ?? 0) === (state.bits.payouts ?? 0)
       )
         return prev;
       return { ...prev, bits: state.bits };
@@ -1295,8 +1277,9 @@ export default function App() {
     (kind: ToastKind, title: string, message?: string, action?: ToastAction, look?: ToastItem['look']) => {
       toastSeqRef.current += 1;
       const id = toastSeqRef.current;
-      // Keep at most 3 on screen; newest at the bottom.
-      setToasts((prev) => [...prev.slice(-2), { id, kind, title, message, action, look }]);
+      // Keep at most 4 on screen (a raid commit stacks LOG + BITS + hit +
+      // counter); newest at the bottom.
+      setToasts((prev) => [...prev.slice(-3), { id, kind, title, message, action, look }]);
       window.setTimeout(() => dismissToast(id), TOAST_DURATION_MS);
     },
     [dismissToast]
@@ -1305,14 +1288,38 @@ export default function App() {
   // The same toasts for the BITS page's panels (notify.ts).
   const notify = useCallback<Notify>((kind, title, message) => pushToast(kind, title, message), [pushToast]);
 
-  // Shared success feedback for every path that commits a new log.
+  // Shared success feedback for every path that commits a new log: the green
+  // LOG COMMITTED toast, then an amber one for the BITS the log earned.
   const announceLogCommitted = useCallback(
-    (logId: string | number, catCode: string | undefined, minutes: number, date: string) => {
+    (
+      logId: string | number,
+      catCode: string | undefined,
+      minutes: number,
+      date: string,
+      extra: { bonus?: number; blessing?: number } = {}
+    ) => {
       pushToast(
         'success',
         t.toastLogCommitted,
         `[${catCode ?? 'MISC'}] ${minutes}m → ${date.replace(/-/g, '.')}`
       );
+      const base = bitsForMinutes(minutes);
+      const bonus = Math.max(0, extra.bonus ?? 0);
+      const blessing = Math.max(0, extra.blessing ?? 0);
+      const total = base + bonus + blessing;
+      if (total > 0) {
+        const fmt = (n: number) => n.toLocaleString('en-US');
+        // The breakdown only when something beyond the base rate paid out.
+        const parts =
+          bonus || blessing
+            ? [
+                tf(t.toastBitsBase, { n: fmt(base) }),
+                bonus ? tf(t.toastBitsBuff, { n: fmt(bonus) }) : '',
+                blessing ? tf(t.toastBitsBlessing, { n: fmt(blessing) }) : '',
+              ].filter(Boolean)
+            : [];
+        pushToast('success', tf(t.toastBitsEarned, { n: fmt(total) }), parts.length ? parts.join(' · ') : undefined, undefined, BITS_TOAST_LOOK);
+      }
       setFlashLogId(logId);
       window.setTimeout(() => setFlashLogId((cur) => (cur === logId ? null : cur)), 2400);
     },
@@ -1320,57 +1327,6 @@ export default function App() {
   );
 
   // What a committed log did to the running BOSS RAID / RIVAL duel.
-  // STARLIGHT saved a buff, possibly while the app was closed: say so once.
-  const userId = user?.id;
-  const lastGuardAt = starlight?.last_guard?.at;
-  const lastGuardName = starlight?.last_guard?.name;
-  const starlightCost = starlight?.cost;
-  useEffect(() => {
-    if (!lastGuardAt || userId === undefined) return;
-    // On a new device or after clearing storage, old news stays quiet.
-    if (Date.now() - new Date(lastGuardAt).getTime() > STARLIGHT_NEWS_MS) return;
-    try {
-      const key = `${STARLIGHT_SEEN_KEY}_${userId}`;
-      if (localStorage.getItem(key) === lastGuardAt) return;
-      localStorage.setItem(key, lastGuardAt);
-    } catch {
-      return;
-    }
-    pushToast('success', t.starlightHeldToast, tf(t.starlightHeldBody, { name: lastGuardName ?? '', cost: starlightCost ?? 0 }));
-  }, [lastGuardAt, lastGuardName, starlightCost, userId, pushToast, t]);
-
-  // The charms a just-committed log lit, until the next /bits/ answer lists them.
-  const [freshLit, setFreshLit] = useState<Record<string, CharmId[]>>({});
-  const rememberLit = useCallback((logId: string | number, lit: StarLit[] | number | undefined) => {
-    if (!Array.isArray(lit) || lit.length === 0) return;
-    setFreshLit((prev) => ({ ...prev, [String(logId)]: lit.map((s) => s.charm) }));
-  }, []);
-
-  // One toast per charm a log lit, each in its own colour with its own medallion.
-  const announceStarLit = useCallback(
-    (lit: StarLit[] | number | undefined) => {
-      if (lit === undefined) return;
-      if (typeof lit === 'number') {
-        pushToast('success', t.starlightToast, tf(t.starlightToastBody, { n: lit, max: STARLIGHT_MAX }));
-        return;
-      }
-      for (const star of lit) {
-        if (star.held === false) continue;
-        pushToast(
-          'success',
-          tf(t.starlightToastCharm, { name: star.name, n: star.added }),
-          tf(t.starlightToastBody, { n: star.stars, max: star.max }),
-          undefined,
-          {
-            accent: CHARM_ACCENT[star.charm as CharmId] ?? '#a5b4fc',
-            icon: <CharmIcon charm={star.charm} stars={star.stars} max={star.max} cost={star.max + 1} guardOn={false} className="w-6 h-6" />,
-          }
-        );
-      }
-    },
-    [pushToast, t]
-  );
-
   const announceChallengeHit = useCallback(
     (hit: ChallengeHit | undefined) => {
       if (!hit) return;
@@ -1380,7 +1336,13 @@ export default function App() {
         return;
       }
       if (hit.down) {
-        pushToast('success', tf(t.chToastDown, { name: hit.name }), tf(t.chToastLoot, { n: hit.payout.toLocaleString('en-US') }));
+        pushToast(
+          'success',
+          tf(t.chToastDown, { name: hit.name }),
+          tf(t.chToastLoot, { n: hit.payout.toLocaleString('en-US') }),
+          undefined,
+          BITS_TOAST_LOOK
+        );
         return;
       }
       const title =
@@ -1392,12 +1354,12 @@ export default function App() {
           ? t.chToastBlock
           : hit.hit === 'miss'
           ? t.chToastMiss
+          : hit.hit === 'guard'
+          ? t.chToastGuard
           : t.chToastNoHead;
-      // NOVA's and ORION's wishes that lent the hit their fire.
-      const fired = (hit.wishes ?? [])
-        .map((w) => ({ supernova: 'SUPERNOVA', blaze: 'BLAZE', wildfire: 'WILDFIRE', aim: 'AIM', volley: 'VOLLEY', quarry: 'QUARRY' } as Record<string, string>)[w])
-        .filter(Boolean);
-      pushToast('success', fired.length ? `${title} · ${fired.join(' + ')}` : title, tf(t.chToastHpLeft, { name: hit.name, h: h(hit.hp) }));
+      // OBELISK's shatter and VANGUARD's guard-breaking hit say so.
+      const extras = [hit.shatter ? tf(t.chToastShatter, { n: hit.shatter }) : '', hit.vanguard ? t.chToastVanguard : ''].filter(Boolean);
+      pushToast('success', extras.length ? `${title} · ${extras.join(' · ')}` : title, tf(t.chToastHpLeft, { name: hit.name, h: h(hit.hp) }));
       // The boss strikes back at the hit (off the bounty, not the wallet: attacks).
       if (hit.counter) pushToast('error', tf(t.chToastCounter, { name: hit.name, n: hit.counter }), t.chToastCounterHint);
     },
@@ -2134,7 +2096,7 @@ export default function App() {
       setClearLogsConfirmText('');
       // The server dropped every purchase with the logs: BITS start from zero.
       setUser((prev) =>
-        prev ? { ...prev, bits: { ...(prev.bits ?? { per_hour: BITS_PER_HOUR }), balance: 0, earned: 0, spent: 0, payouts: 0, trade: 0 } } : prev
+        prev ? { ...prev, bits: { ...(prev.bits ?? { per_hour: BITS_PER_HOUR }), balance: 0, earned: 0, spent: 0, payouts: 0 } } : prev
       );
       if (user) setBuffState({ userId: user.id, buff: null, challenge: null });
       const n = (v: number) => v.toLocaleString('en-US');
@@ -2189,7 +2151,7 @@ export default function App() {
         )
       );
       setUser((prev) => (prev ? { ...prev, bits: res.bits } : prev));
-      if (user) setBuffState({ userId: user.id, buff: res.active_buff, challenge: res.active_challenge ?? null, starlight: res.starlight, festival: res.festival, blessings: res.blessings });
+      if (user) setBuffState({ userId: user.id, buff: res.active_buff, challenge: res.active_challenge ?? null, festival: res.festival });
       setResetBitsConfirmText('');
       const n = (v: number) => v.toLocaleString('en-US');
       setBitsReceipt({
@@ -2317,6 +2279,8 @@ export default function App() {
         duration_minutes: Number(finalMinutes),
         topic: '',
         is_public_to_hub: true,
+        // CHRONO SYNC and the timer-only challenges read how it was recorded.
+        via_timer: inputMode === 'timer',
         weather: commitWeatherRef.current,
       });
 
@@ -2341,10 +2305,11 @@ export default function App() {
 
       setLogs((prev) => [newLogItem, ...prev]);
       if (inputMode === 'timer') resetStopwatch();
-      announceLogCommitted(newLogItem.id, cat?.code, Number(finalMinutes), logDate);
+      announceLogCommitted(newLogItem.id, cat?.code, Number(finalMinutes), logDate, {
+        bonus: newLogItem.bonusBits,
+        blessing: newLogItem.blessingBits,
+      });
       announceChallengeHit(created.challenge_hit);
-      announceStarLit(created.star_lit);
-      rememberLit(created.id, created.star_lit);
       setCommitState('success');
       commitResetTimerRef.current = window.setTimeout(() => {
         setCommitState('idle');
@@ -2391,10 +2356,11 @@ export default function App() {
         };
 
         setLogs((prev) => [newLogItem, ...prev]);
-        announceLogCommitted(newLogItem.id, cat?.code, Number(minutes), todayDate);
+        announceLogCommitted(newLogItem.id, cat?.code, Number(minutes), todayDate, {
+          bonus: newLogItem.bonusBits,
+          blessing: newLogItem.blessingBits,
+        });
         announceChallengeHit(created.challenge_hit);
-        announceStarLit(created.star_lit);
-        rememberLit(created.id, created.star_lit);
         return true;
       } catch (err: unknown) {
         const error = err as Error;
@@ -2402,7 +2368,7 @@ export default function App() {
         return false;
       }
     },
-    [user, categories, announceLogCommitted, announceChallengeHit, announceStarLit, rememberLit, pushToast, t, timeZone]
+    [user, categories, announceLogCommitted, announceChallengeHit, pushToast, t, timeZone]
   );
 
   const handleStartEditLog = (log: StudyLog) => {
@@ -2660,31 +2626,6 @@ export default function App() {
   };
 
   // A sealed log can't be changed: a tap gives the lock a shake and says why.
-  // The log behind each day's star: the first one no buff paid on. Worked out
-  // from the logs like the star itself, so an import needs nothing to restore.
-  const starLogIds = useMemo(() => {
-    const today = getRecentDateString(0, timeZone);
-    const first = new Map<string, StudyLog>();
-    for (const log of logs) {
-      // Committed around its date, as the server asks (economy._lights_a_star).
-      const lateBy = (Date.parse(log.createdAt) - Date.parse(`${log.date}T00:00:00Z`)) / 86_400_000;
-      if (log.bonusItem || log.date > today || lateBy < -1.5 || lateBy >= 3.5) continue;
-      const held = first.get(log.date);
-      if (!held || log.createdAt < held.createdAt) first.set(log.date, log);
-    }
-    return new Set([...first.values()].map((log) => log.id));
-  }, [logs, timeZone]);
-
-  // Which charms each log lit (the server's word, and what a commit just said);
-  // an older server sends none, and the list falls back to the plain star above.
-  const serverLit = starlight?.lit_logs;
-  const litByLog = useMemo(() => (serverLit ? { ...freshLit, ...serverLit } : null), [serverLit, freshLit]);
-  const charmNames = useMemo(() => {
-    const out: Record<string, string> = {};
-    for (const c of starlight?.charms?.charms ?? []) out[c.id] = c.name;
-    return out;
-  }, [starlight?.charms]);
-
   const handleSealedLogTap = (e: React.MouseEvent<HTMLButtonElement>) => {
     if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       e.currentTarget.firstElementChild?.animate(
@@ -3731,9 +3672,7 @@ export default function App() {
             {user && !authLoading && (
               <HeaderLoadout
                 buff={activeBuff}
-                blessing={wornBlessing}
-                starlight={starlight}
-                onOpen={(slot) => openBitsShop('buffs', slot)}
+                onOpen={() => openBitsShop('buffs', 'shop')}
                 borderCol={borderCol}
               />
             )}
@@ -3810,7 +3749,7 @@ export default function App() {
         </section>
       )}
       {/* BITS // EXCHANGE as a page: the shop, CHALLENGES, FURNITURE,
-          COLLECTION and TRADE, opened from the rail, the header balance and
+          COLLECTION, opened from the rail, the header balance and
           everything else that points at the shop. */}
       {showBitsShop && user && (
         <section className={`page-enter ${PAGE_WRAP}`} aria-label={t.bitsShopTitle}>
@@ -4612,7 +4551,7 @@ export default function App() {
                         clearLogsConfirmText !== 'CLEAR' ||
                         clearingLogs ||
                         resetDone === 'logs' ||
-                        (logs.length === 0 && categories.length === 0 && !(user?.bits?.spent ?? 0) && !(user?.bits?.trade ?? 0) && !(user?.bits?.bank ?? 0))
+                        (logs.length === 0 && categories.length === 0 && !(user?.bits?.spent ?? 0))
                       }
                       aria-busy={clearingLogs}
                       onClick={handleClearAllLogs}
@@ -5708,7 +5647,6 @@ export default function App() {
                 weekStart={weekStart}
                 textMuted={textMuted}
                 isDark={isDark}
-                starDays={starlight?.days}
                 festivals={festivalState?.calendar}
                 onOpenShop={() => openBitsShop('challenges')}
               />
@@ -6648,27 +6586,6 @@ export default function App() {
                                 <span className="px-1.5 py-0.5 text-[10px] border border-zinc-700/60 font-semibold tabular-nums">
                                   {tf(t.logDurationChip, { min: log.durationMinutes, h: (log.durationMinutes / 60).toFixed(1) })}
                                 </span>
-                                {litByLog
-                                  ? (litByLog[String(log.id)] ?? []).map((charm) => {
-                                      const name = charmNames[charm] ?? charm.toUpperCase();
-                                      const color = isDark ? CHARM_ACCENT[charm] : CHARM_INK[charm];
-                                      return (
-                                        <span
-                                          key={charm}
-                                          title={tf(t.logStarCharmTitle, { name })}
-                                          className="inline-flex items-center gap-1 px-1 py-0.5 border text-[9px] font-bold uppercase tracking-wider leading-none whitespace-nowrap"
-                                          style={{ color, borderColor: `${color ?? '#fcd34d'}66` }}
-                                        >
-                                          <Glint className="w-2.5 h-2.5 shrink-0" />
-                                          {name}
-                                        </span>
-                                      );
-                                    })
-                                  : starLogIds.has(log.id) && (
-                                      <span title={t.logStarTitle} aria-label={t.logStarTitle} role="img" className="flex text-amber-300">
-                                        <Glint className="w-2.5 h-2.5" />
-                                      </span>
-                                    )}
                                 {(log.bonusBits ?? 0) > 0 && (
                                   <span
                                     className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] border font-bold tabular-nums"

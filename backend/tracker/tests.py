@@ -40,8 +40,8 @@ from .challenges import (
     rival_day,
 )
 from .backup import restore_economy
-from .models import BitPurchase, MarketDay, TradeOrder
-from . import blessings, charms, trade
+from .models import BitPurchase
+from . import blessings
 from .serializers import MAX_USER_STATUSES, USER_STATUS_IDS
 
 User = get_user_model()
@@ -382,7 +382,7 @@ class ResetAndImportTests(APITestCase):
         state = self.client.get("/api/bits/").data
         self.assertEqual(
             state["bits"],
-            {"balance": 0, "earned": 0, "spent": 0, "payouts": 0, "trade": 0, "bank": 0, "per_hour": 100},
+            {"balance": 0, "earned": 0, "spent": 0, "payouts": 0, "per_hour": 100},
         )
         self.assertIsNone(state["active_buff"])
         room = self.client.get("/api/room/").data
@@ -427,8 +427,6 @@ class ResetAndImportTests(APITestCase):
                 "earned": 10200,
                 "spent": 0,
                 "payouts": 0,
-                "trade": 0,
-                "bank": 0,
                 "per_hour": 100,
             },
         )
@@ -979,7 +977,7 @@ class BitsTests(APITestCase):
     def test_new_account_has_no_bits(self):
         self.assertEqual(
             self._bits(),
-            {"balance": 0, "earned": 0, "spent": 0, "payouts": 0, "trade": 0, "bank": 0, "per_hour": 100},
+            {"balance": 0, "earned": 0, "spent": 0, "payouts": 0, "per_hour": 100},
         )
 
     def test_existing_logs_are_paid_without_a_backfill(self):
@@ -1790,7 +1788,8 @@ class RoomTests(APITestCase):
         from .furniture import CHAIR_BASES, DESK_BASES, fit_of
 
         designs = {spec.get("base", item_id) for item_id, spec in FURNITURE.items()}
-        self.assertGreaterEqual(len(designs), 880)
+        # 0043_furniture_quality_cull retired 16 low-quality designs on purpose.
+        self.assertGreaterEqual(len(designs), 860)
         for piece in ("bed_single", "sink_counter", "sofa_cord", "closet_open", "door_wood", "window_tall", "floor_jute"):
             self.assertIn(piece, designs)
         # New chairs tuck into new desks.
@@ -1809,7 +1808,7 @@ class RoomTests(APITestCase):
             self.assertIn(gone, cull.REMOVED)
         self.assertFalse(set(cull.REMOVED) & set(FURNITURE))
         # What people keep in a room stays, the ones that came with a set too.
-        for kept in ("camp_backpack", "cyber_cable_mess", "hw_workbench", "intel_banker_lamp", "orb_rover_model"):
+        for kept in ("camp_backpack", "cyber_crates", "hw_workbench", "intel_banker_lamp", "orb_rover_model"):
             self.assertIn(kept, FURNITURE)
         BitPurchase.objects.create(user=self.user, item_id="camp_campfire", price=4000)
         BitPurchase.objects.create(user=self.user, item_id="floor_lamp", price=3500)
@@ -1821,6 +1820,91 @@ class RoomTests(APITestCase):
         self.assertIn("floor_lamp", held)
         self.assertNotIn("camp_campfire", held)
         self.assertEqual(UserProfile.objects.get(user=self.user).shop_reserve, "")
+
+    def test_the_quality_cull_is_gone_and_refunded(self):
+        cull = import_module("tracker.migrations.0043_furniture_quality_cull")
+        self.assertFalse(set(cull.REMOVED) & set(FURNITURE))
+        self.assertEqual(len(cull.REMOVED), len(set(cull.REMOVED)))
+        # Nothing a starter pack ever handed out was taken back.
+        self.assertFalse(set(cull.REMOVED) & {"wall_two_tone__navy", "wall_limewash__blush", "floor_tatami", "zz_plant", "sofa_bed", "futon"})
+        balance = lambda: self.client.get("/api/bits/").data["bits"]["balance"]
+        before = balance()
+        BitPurchase.objects.create(user=self.user, item_id="night_clutter", price=650)
+        BitPurchase.objects.create(user=self.user, item_id="wall_grid__mint", price=1650)
+        BitPurchase.objects.create(user=self.user, item_id="floor_lamp", price=1150)
+        UserProfile.objects.update_or_create(user=self.user, defaults={"shop_reserve": "e_scooter__red"})
+        self.assertEqual(balance(), before - 650 - 1650 - 1150)
+        cull.forwards(django_apps, None)
+        held = set(BitPurchase.objects.filter(user=self.user).values_list("item_id", flat=True))
+        self.assertIn("floor_lamp", held)
+        self.assertFalse(held & {"night_clutter", "wall_grid__mint"})
+        self.assertEqual(balance(), before - 1150)  # the retired pieces are paid back
+        self.assertEqual(UserProfile.objects.get(user=self.user).shop_reserve, "")
+
+    def test_a_room_still_naming_retired_pieces_loads_and_falls_back(self):
+        # Rows a cull missed (or a room saved before it) must never break the room.
+        for item_id in ("wall_grid__mint", "floor_shag__green", "night_clutter", "floor_lamp"):
+            BitPurchase.objects.create(user=self.user, item_id=item_id, price=500)
+        stale = {
+            "wall": "wall_grid__mint",
+            "floor": "floor_shag__green",
+            "items": [{"id": "night_clutter", "x": 2, "y": 8}, {"id": "floor_lamp", "x": 6, "y": 6}],
+        }
+        UserProfile.objects.update_or_create(
+            user=self.user,
+            defaults={
+                "room_layout": stale,
+                "room_slots": [{"name": "ROOM 1", "layout": {}, "saved": stale, "saved_at": None}, {"name": "OLD", "layout": stale, "saved": None, "saved_at": None}],
+                "shop_reserve": "vr_stand",
+            },
+        )
+        res = self.client.get("/api/room/")
+        self.assertEqual(res.status_code, 200)
+        room = res.data
+        self.assertEqual(room["layout"]["wall"], DEFAULT_LAYOUT["wall"])
+        self.assertEqual(room["layout"]["floor"], DEFAULT_LAYOUT["floor"])
+        self.assertEqual(room["layout"]["items"], [{"id": "floor_lamp", "x": 6, "y": 6}])
+        self.assertNotIn("night_clutter", room["inventory"])
+        self.assertEqual(room["rooms"][0]["saved"]["items"], [{"id": "floor_lamp", "x": 6, "y": 6}])
+        self.assertEqual(room["rooms"][1]["layout"]["wall"], DEFAULT_LAYOUT["wall"])
+        self.assertIsNone(room["weekly"].get("reserve"))
+        # Saving what the client was handed back works; the retired ids are refused.
+        self.assertEqual(self._save(room["layout"]).status_code, 200)
+        self.assertEqual(self._save(stale).status_code, 400)
+        # And switching to the stale room brings it in sanitized.
+        switched = self.client.post("/api/room/rooms/", {"action": "switch", "slot": 1}, format="json")
+        self.assertEqual(switched.status_code, 200)
+        live = self._room()["layout"]
+        self.assertEqual((live["wall"], live["floor"]), (DEFAULT_LAYOUT["wall"], DEFAULT_LAYOUT["floor"]))
+        self.assertEqual(live["items"], [{"id": "floor_lamp", "x": 6, "y": 6}])
+
+    def test_a_backup_naming_retired_pieces_never_debits_them(self):
+        exported = json.loads(json.dumps(self.client.get("/api/logs/export-economy/").data, default=str))
+        balance = self.client.get("/api/bits/").data["bits"]["balance"]
+        purchases = exported.get("purchases")
+        self.assertIsInstance(purchases, list)
+        purchases.append({"item_id": "water_case", "price": 750, "created_at": "2026-11-01T00:00:00Z"})
+        purchases.append({"item_id": "wall_subway__mint", "price": 2350, "created_at": "2026-11-01T00:00:00Z"})
+        res = self.client.post("/api/logs/import-backup/", {"logs": [], "economy": exported}, format="json")
+        self.assertEqual(res.status_code, 201)
+        self.assertFalse(
+            BitPurchase.objects.filter(user=self.user, item_id__in=("water_case", "wall_subway__mint")).exists()
+        )
+        self.assertEqual(self.client.get("/api/bits/").data["bits"]["balance"], balance)
+
+    def test_surfaces_and_the_starter_room_stay_tasteful(self):
+        # The split white / navy wall is no longer the first thing anyone sees:
+        # the pack's wall is one colour from top to bottom.
+        self.assertEqual(STARTER_PACKS["pack_study"]["layout"]["wall"], "wall_plain__cream")
+        # No wall is split into a pale upper half and a coloured lower one.
+        for item_id, spec in FURNITURE.items():
+            if spec["layer"] == "wall_paint":
+                self.assertNotIn("TWO-TONE", spec["name"], item_id)
+        # A base piece may tone down its own art; every swap is a clean hex pair.
+        for item_id, spec in FURNITURE.items():
+            for old, new in (spec.get("recolor") or {}).items():
+                self.assertRegex(old, r"^#[0-9a-f]{6}$", item_id)
+                self.assertRegex(new, r"^#[0-9a-f]{6}$", item_id)
 
     def test_every_piece_has_pixel_art(self):
         art_ids = []
@@ -2572,10 +2656,28 @@ class StarterPackTests(APITestCase):
             value = sum(FURNITURE[i]["price"] for i in ids)
             self.assertTrue(low <= value <= high, (pack_id, value))
             self.assertEqual(set(tiers), {1, 2}, pack_id)  # no large pieces, nothing limited
-            self.assertLessEqual(tiers.count(2), 2, pack_id)  # a signature surface and a centrepiece at most
-            self.assertTrue(8 <= len(ids) <= 12, (pack_id, len(ids)))  # the bones of a room: the shop fills it
-        self.assertEqual(len(STARTER_PACKS), 3)
-        self.assertEqual(STARTER_PACK_PRICE, 2500)
+            self.assertEqual(tiers.count(2), 1, pack_id)  # just the signature wall
+            self.assertTrue(4 <= len(ids) <= 6, (pack_id, len(ids)))  # the bones of a room: the shop fills it
+            # A head start, not a giveaway: the pack is 50-75% off what its pieces cost.
+            self.assertTrue(2 * STARTER_PACK_PRICE <= value <= 4 * STARTER_PACK_PRICE, (pack_id, value))
+        self.assertEqual(list(STARTER_PACKS), ["pack_study"])
+        self.assertEqual(STARTER_PACK_PRICE, 1000)
+        self.assertEqual(STARTER_PACK_VALUE, (2000, 3500))
+
+    def test_furniture_prices_sit_in_their_tier_bands(self):
+        # About a third of the pre-rebalance prices, rounded to clean numbers.
+        bands = {1: (400, 1350, 50), 2: (1650, 4000, 50), 3: (6500, 13500, 500), 4: (16500, 26500, 500), 5: (750, 7500, 50)}
+        for item_id, spec in FURNITURE.items():
+            tier, price = spec["tier"], spec["price"]
+            if tier == 0:
+                self.assertEqual(price, 0, item_id)
+                continue
+            if tier not in bands:
+                continue
+            low, high, step = bands[tier]
+            self.assertTrue(low <= price <= high, (item_id, price))
+            self.assertEqual(price % step, 0, (item_id, price))
+            self.assertGreaterEqual(price, 300, item_id)
 
     def test_every_pack_can_be_set_up_as_pictured(self):
         owned = {item_id: 1 for item_id in FURNITURE}
@@ -2606,7 +2708,7 @@ class StarterPackTests(APITestCase):
         self._buy()
         self.assertEqual(self._room()["starter_packs"], [])
         before = self._balance()
-        self.assertEqual(self._buy("pack_cozy").status_code, 400)
+        self.assertEqual(self._buy("pack_study").status_code, 400)
         self.assertEqual(self._balance(), before)
 
     def test_the_shop_is_locked_until_then(self):
@@ -2624,17 +2726,6 @@ class StarterPackTests(APITestCase):
             if i not in pack_piece_ids(STARTER_PACKS["pack_study"]) and FURNITURE[i]["price"] <= self._balance()
         )
         self.assertEqual(self._buy(fresh).status_code, 201)
-
-    def test_a_wish_cannot_get_round_the_lock(self):
-        limited = next(i for i, s in FURNITURE.items() if s["tier"] == 5)
-        event = FURNITURE[limited]["event"]
-        festival = next(f for f in FESTIVAL_LIST if f["id"] == event)
-        moment = datetime(2026, *festival["start"], 12, tzinfo=dt_timezone.utc)
-        with mock.patch("django.utils.timezone.now", return_value=moment):
-            StudyLog.objects.create(user=self.user, duration_minutes=60, date=moment.date())
-            res = self.client.post("/api/bits/starlight/", {"use": "festival", "item_id": limited}, format="json")
-        self.assertEqual(res.status_code, 400)
-        self.assertFalse(BitPurchase.objects.filter(user=self.user, item_id=limited).exists())
 
     def test_an_old_room_of_free_pieces_empties_then_the_pack_takes_over(self):
         old = {**DEFAULT_LAYOUT, "items": [{"id": "starter_desk", "x": 6, "y": 7}]}
@@ -2742,7 +2833,7 @@ class DemoSnapshotTests(APITestCase):
             call_command("make_demo", out=str(path), stdout=StringIO())
             data = json.loads(path.read_text(encoding="utf-8"))
         self.assertFalse(User.objects.filter(username="aoi").exists())  # rolled back
-        self.assertEqual(set(data), {"/auth/me/", "/categories/", "/logs/", "/bits/", "/bits/trade/", "/room/", "taken_on"})
+        self.assertEqual(set(data), {"/auth/me/", "/categories/", "/logs/", "/bits/", "/room/", "taken_on"})
         self.assertGreater(len(data["/logs/"]), 100)
         self.assertEqual(data["/logs/"][0]["date"], data["taken_on"])
         shop, room = data["/bits/"], data["/room/"]
@@ -3533,12 +3624,15 @@ class ChallengeTests(APITestCase):
             rivals = self._state()["challenges"]["rivals"]
             self.assertEqual(
                 [r["key"] for r in rivals],
-                ["mika", "rush", "nova", "kai", "orion", "ace"],
+                ["mika", "sora", "rush", "nova", "kai", "hana", "orion", "ren", "leo", "yuki", "ace", "zen"],
             )
             raids = self._state()["challenges"]["raids"]
             self.assertEqual(
                 [r["key"] for r in raids],
-                ["golem", "nightmare", "warden", "hydra", "phantom", "titan"],
+                [
+                    "golem", "nightmare", "warden", "chronos", "swarm", "prism",
+                    "hydra", "phantom", "eclipse", "leviathan", "titan", "obelisk",
+                ],
             )
             for r in rivals:
                 self.assertGreater(r["prize"], r["price"])
@@ -3559,16 +3653,7 @@ class SessionTimingAndEditTests(APITestCase):
             password="s3cure-pass-123",
         )
         self.client.force_authenticate(user=self.user)
-        # Wearing ASTRA from long ago, as an account from when it came free
-        # (migration 0039): the STARLIGHT tests below read its stars.
-        UserProfile.objects.update_or_create(
-            user=self.user,
-            defaults={
-                "timezone": "Asia/Tokyo",
-                "charm": "astra",
-                "charm_log": [{"at": "2000-01-01T00:00:00+00:00", "charm": "astra"}],
-            },
-        )
+        UserProfile.objects.update_or_create(user=self.user, defaults={"timezone": "Asia/Tokyo"})
         self.math = Category.objects.create(user=self.user, code="MATH", name="Math")
         self.code = Category.objects.create(user=self.user, code="CODE", name="Code")
         self.spare = Category.objects.create(user=self.user, code="ART", name="Art")
@@ -4094,287 +4179,6 @@ class SessionTimingAndEditTests(APITestCase):
             self.client.post("/api/bits/reset/", {}, format="json")
             self.assertIsNone(self._cooldown())
 
-    # STARLIGHT, worked out from the logs
-
-    def _starlight(self):
-        return self._shop()["starlight"]
-
-    def _stars(self):
-        return self._starlight()["stars"]
-
-    def _set_stars(self, n):
-        """A clean slate holding `n` stars: the fixture's log stops counting."""
-        StudyLog.objects.filter(user=self.user).update(bonus_item="overclock")
-        UserProfile.objects.filter(user=self.user).update(star_spends=[])
-        for i in range(n):
-            day = date(2025, 1, 1) + timedelta(days=i)
-            log = StudyLog.objects.create(user=self.user, duration_minutes=1, date=day)
-            StudyLog.objects.filter(pk=log.pk).update(
-                created_at=datetime(day.year, day.month, day.day, 12, tzinfo=ZoneInfo("Asia/Tokyo"))
-            )
-
-    def test_old_logs_light_stars_up_to_the_cap(self):
-        self._set_stars(20)
-        with self._at(2026, 3, 2, 12):
-            starlight = self._starlight()
-            self.assertEqual(starlight["stars"], 14)
-            self.assertEqual(len(starlight["days"]), 20)
-
-    def test_one_star_a_day(self):
-        self._set_stars(0)
-        with self._at(2026, 3, 2, 12):
-            self.assertEqual(self._log(30)["star_lit"][0]["stars"], 1)
-            self.assertNotIn("star_lit", self._log(30))
-            self.assertEqual(self._stars(), 1)
-        with self._at(2026, 3, 3, 12):
-            self.assertEqual(self._log(30)["star_lit"][0]["stars"], 2)
-
-    def test_a_log_a_buff_paid_on_lights_no_astra_star(self):
-        self._set_stars(0)
-        with self._at(2026, 3, 2, 12):
-            self._buy("overclock")
-            # Charms that count buffed days (AURORA) or minutes (NEBULA) are
-            # marked on it; ASTRA isn't among them.
-            lit = [s["charm"] for s in self._log(30).get("star_lit") or []]
-            self.assertNotIn("astra", lit)
-            self.assertEqual(self._stars(), 0)
-
-    def test_deleting_the_only_log_of_a_day_takes_its_star(self):
-        self._set_stars(0)
-        with self._at(2026, 3, 2, 12):
-            log = self._log(30)
-            self.assertEqual(self._stars(), 1)
-            self.client.delete(f"/api/logs/{log['id']}/")
-            self.assertEqual(self._stars(), 0)
-
-    def test_spending_counts_only_the_stars_after_it(self):
-        self._set_stars(14)
-        with self._at(2026, 3, 2, 12):
-            self.client.post("/api/bits/starlight/", {"use": "reroll"}, format="json")
-            self.assertEqual(self._stars(), 12)
-            self._log(30)  # today's star lands before today's spend
-            self.assertEqual(self._stars(), 12)
-        with self._at(2026, 3, 3, 12):
-            self._log(30)
-            self.assertEqual(self._stars(), 13)
-
-    def test_a_clear_empties_it_and_an_import_counts_again(self):
-        self._set_stars(0)
-        logs = [
-            {"date": f"2026-02-{d:02d}", "duration_minutes": 60, "createdAt": f"2026-02-{d:02d}T03:00:00Z"}
-            for d in range(1, 11)
-        ]
-        with self._at(2026, 3, 2, 12):
-            self._log(30)
-            self.client.post("/api/bits/starlight/", {"use": "reroll"}, format="json")
-            self.client.delete("/api/logs/clear-all/")
-            self.assertEqual(self._starlight()["stars"], 0)
-            self.assertEqual(self._starlight()["days"], [])
-            res = self.client.post(
-                "/api/logs/import-backup/", {"categories": [], "logs": logs}, format="json"
-            )
-            self.assertEqual(res.status_code, 201)
-            self.assertEqual(self._stars(), 10)
-
-    def test_a_bits_reset_forgets_what_was_spent(self):
-        self._set_stars(5)
-        with self._at(2026, 3, 2, 12):
-            self.client.post("/api/bits/starlight/", {"use": "reroll"}, format="json")
-            self.assertEqual(self._stars(), 3)
-            self.client.post("/api/bits/reset/", {}, format="json")
-            self.assertEqual(self._stars(), 6)  # the fixture's log lights too
-
-    def test_a_future_dated_log_lights_nothing(self):
-        self._set_stars(0)
-        with self._at(2026, 3, 2, 12):
-            res = self.client.post(
-                "/api/logs/",
-                {"duration_minutes": 30, "category": self.math.id, "date": "2026-03-20"},
-                format="json",
-            ).data
-            self.assertNotIn("star_lit", res)
-            self.assertEqual(self._stars(), 0)
-
-    # STARLIGHT saves a buff
-
-    def test_starlight_saves_hyperdrive_once_for_seven_stars(self):
-        self._set_stars(9)
-        with self._at(2026, 3, 2, 10):
-            self._buy("hyperdrive")
-        with self._at(2026, 3, 4, 3, 0):  # the 3rd had no log
-            shop = self._shop()
-            self.assertIsNotNone(shop["active_buff"])
-            self.assertTrue(shop["active_buff"]["guarded"])
-            self.assertEqual(shop["starlight"]["stars"], 2)
-            self.assertEqual(shop["starlight"]["last_guard"]["name"], "HYPERDRIVE")
-            self._log(180)
-        with self._at(2026, 3, 6, 3, 0):  # the 5th empty: no second save
-            self.assertIsNone(self._shop()["active_buff"])
-
-    def test_too_few_stars_save_nothing(self):
-        self._set_stars(6)
-        with self._at(2026, 3, 2, 10):
-            self._buy("hyperdrive")
-        with self._at(2026, 3, 4, 3, 0):
-            shop = self._shop()
-            self.assertIsNone(shop["active_buff"])
-            self.assertEqual(shop["starlight"]["stars"], 6)
-
-    def test_two_failures_at_once_spend_no_stars(self):
-        self._set_stars(14)
-        with self._at(2026, 3, 2, 10):
-            self._buy("hyperdrive")
-        with self._at(2026, 3, 5, 3, 0):
-            shop = self._shop()
-            self.assertIsNone(shop["active_buff"])
-            self.assertEqual(shop["starlight"]["stars"], 14)
-
-    def test_a_second_request_finds_the_failure_already_covered(self):
-        from .economy import _rescue_or_close, active_buff
-
-        self._set_stars(14)
-        with self._at(2026, 3, 2, 10):
-            self._buy("hyperdrive")
-        with self._at(2026, 3, 4, 3, 0):
-            stale = BitPurchase.objects.select_related("user").get(
-                user=self.user, item_id="hyperdrive"
-            )
-            self.assertIsNotNone(active_buff(self.user))
-            self.assertEqual(self._stars(), 7)
-            self.assertTrue(_rescue_or_close(stale, timezone.now()))
-            self.assertEqual(self._stars(), 7)
-
-    def test_starlight_saves_a_contract_day_and_it_still_pays(self):
-        self._set_stars(7)
-        with self._at(2026, 3, 2, 10):
-            self._buy("iron_contract")
-        with self._at(2026, 3, 4, 3, 0):
-            buff = self._shop()["active_buff"]
-            self.assertEqual(buff["contract"]["days"][0]["state"], "done")
-            self.assertTrue(buff["contract"]["days"][0]["covered"])
-        with self._at(2026, 3, 4, 12):
-            self._log(300)
-        with self._at(2026, 3, 5, 12):
-            self.assertEqual(self._log(300)["bonus_bits"], 3000)
-
-    def test_starlight_cannot_save_the_last_day_of_a_contract(self):
-        self._set_stars(7)
-        with self._at(2026, 3, 2, 10):
-            self._buy("iron_contract")
-        for day in (3, 4):
-            with self._at(2026, 3, day, 12):
-                self._log(300)
-        with self._at(2026, 3, 6, 3, 0):
-            self.assertIsNone(self._shop()["active_buff"])
-
-    def test_starlight_saves_early_bird_from_a_missed_morning(self):
-        self._set_stars(7)
-        with self._at(2026, 3, 1, 20):
-            self._buy("early_bird")
-        with self._at(2026, 3, 2, 12, 0):
-            self.assertIsNotNone(self._shop()["active_buff"])
-            self.assertEqual(self._stars(), 0)
-        with self._at(2026, 3, 3, 7):
-            self.assertEqual(self._log(60)["bonus_bits"], 200)
-
-    def test_starlight_saves_focus_chip_from_a_short_log(self):
-        self._set_stars(14)
-        with self._at(2026, 3, 2, 12):
-            self._buy("focus_chip")
-            self.assertEqual(self._log(5)["bonus_bits"], 0)
-            shop = self._shop()
-            self.assertIsNotNone(shop["active_buff"])
-            self.assertEqual(shop["starlight"]["stars"], 7)
-            self._log(5)  # the one save is gone
-            self.assertIsNone(self._shop()["active_buff"])
-
-    def test_a_buff_with_no_condition_shows_no_guard(self):
-        with self._at(2026, 3, 2, 12):
-            self._buy("overclock")
-            self.assertFalse(self._shop()["active_buff"]["guardable"])
-
-    # STARLIGHT wishes
-
-    def _wish(self, use):
-        return self.client.post("/api/bits/starlight/", {"use": use}, format="json")
-
-    def test_a_reroll_deals_the_shop_again_for_two_stars(self):
-        from .furniture import shop_lineup
-
-        self._set_stars(2)
-        with self._at(2026, 3, 2, 12):
-            before = shop_lineup(self.user)["items"]
-            self.assertEqual(self._wish("reroll").status_code, 200)
-            self.assertNotEqual(shop_lineup(self.user)["items"], before)
-            self.assertEqual(self._stars(), 0)
-            self.assertEqual(self._wish("reroll").status_code, 400)
-
-    def test_an_omen_tells_what_the_next_crate_holds(self):
-        from .economy import BUFFS
-
-        self._set_stars(6)
-        with self._at(2026, 3, 2, 12):
-            self.assertEqual(self._wish("omen").status_code, 200)
-            told = self._starlight()["omen"]
-            self.assertIsNotNone(told)
-            self.assertEqual(self._wish("omen").status_code, 400)
-            self.assertEqual(self._stars(), 3)  # refused without taking stars
-            self._buy("mystery_crate")
-            self.assertEqual(self._shop()["active_buff"]["name"], told)
-            self.assertIsNone(self._starlight()["omen"])
-            self.assertIn(self._shop()["active_buff"]["item_id"], BUFFS)
-
-    def test_an_omen_is_gone_when_the_crate_changes(self):
-        self._set_stars(9)
-        with self._at(2026, 3, 2, 11, 59):
-            self.assertEqual(self._wish("omen").status_code, 200)
-            star = self._starlight()
-            self.assertIsNotNone(star["omen"])
-            self.assertEqual(star["crate_turns_at"].astimezone(ZoneInfo("Asia/Tokyo")).hour, 12)
-        with self._at(2026, 3, 2, 12, 0):
-            star = self._starlight()
-            self.assertIsNone(star["omen"])
-            self.assertEqual(star["crate_turns_at"].astimezone(ZoneInfo("Asia/Tokyo")).hour, 18)
-            self.assertEqual(self._wish("omen").status_code, 200)  # a new crate to read
-            self.assertIsNotNone(self._starlight()["omen"])
-
-    def test_an_old_omen_does_not_decide_the_new_crate(self):
-        self._set_stars(6)
-        with self._at(2026, 3, 2, 11), mock.patch("tracker.economy.roll_crate", return_value="warm_up"):
-            self._wish("omen")
-        with self._at(2026, 3, 2, 12), mock.patch("tracker.economy.roll_crate", return_value="overclock"):
-            self._buy("mystery_crate")
-            self.assertEqual(self._shop()["active_buff"]["item_id"], "overclock")
-
-    def test_the_last_turn_of_the_day_ends_at_midnight(self):
-        self._set_stars(6)
-        with self._at(2026, 3, 2, 23, 30):
-            self.assertEqual(
-                self._starlight()["crate_turns_at"].astimezone(ZoneInfo("Asia/Tokyo")),
-                datetime(2026, 3, 3, 0, 0, tzinfo=ZoneInfo("Asia/Tokyo")),
-            )
-
-    def test_no_omen_for_a_crate_that_rests_past_the_change(self):
-        self._set_stars(6)
-        with self._at(2026, 3, 2, 12):
-            BitPurchase.objects.create(
-                user=self.user, item_id="warm_up", via="mystery_crate", price=700,
-                expires_at=timezone.now() - timedelta(hours=1),
-            )
-            self.assertTrue(self._starlight()["omen_too_late"])
-            self.assertEqual(self._wish("omen").status_code, 400)
-            self.assertEqual(self._stars(), 6)
-
-    def test_an_unknown_or_refused_wish_takes_no_stars(self):
-        self._set_stars(1)
-        with self._at(2026, 3, 2, 12):
-            self.assertEqual(self._wish("everything").status_code, 400)
-            self.assertEqual(self._wish("omen").status_code, 400)
-            self.assertEqual(self._stars(), 1)
-            self.assertEqual(self._starlight()["omen"], None)
-
-    # Imports and buffs
-
     def test_an_imported_old_log_stays_sealed_and_a_new_one_is_open(self):
         with self._at(2026, 3, 10, 12):
             res = self.client.post(
@@ -4483,24 +4287,6 @@ class SessionTimingAndEditTests(APITestCase):
             for base in bases:
                 self.assertNotIn("event", FURNITURE[base])
 
-    def test_five_stars_wish_a_limited_piece_for_free(self):
-        open_the_shop(self.user)
-        self._set_stars(5)
-        with self._at(2026, 12, 21, 12):
-            res = self.client.post(
-                "/api/bits/starlight/", {"use": "festival", "item_id": "hw_web"}, format="json"
-            )
-            self.assertEqual(res.status_code, 400)  # not this festival's
-            self.assertEqual(self._stars(), 5)
-            res = self.client.post(
-                "/api/bits/starlight/", {"use": "festival", "item_id": "xmas_wreath"}, format="json"
-            )
-            self.assertEqual(res.status_code, 200)
-            self.assertEqual(self._stars(), 0)
-            self.assertTrue(BitPurchase.objects.filter(user=self.user, item_id="xmas_wreath").exists())
-
-    # What study earns
-
     def test_a_trophy_cannot_be_bought(self):
         StudyLog.objects.filter(user=self.user).delete()
         StudyLog.objects.create(user=self.user, duration_minutes=60000)
@@ -4543,7 +4329,6 @@ class SessionTimingAndEditTests(APITestCase):
         return self.client.post("/api/logs/import-backup/", backup, format="json")
 
     def _roundtrip_setup(self):
-        self._set_stars(0)
         with self._at(2026, 3, 1, 12):
             self._log(30)  # lit
         with self._at(2026, 3, 2, 12):
@@ -4554,31 +4339,6 @@ class SessionTimingAndEditTests(APITestCase):
             self._log(30, self.code)  # lit
             self._log(45, self.code)  # same day
 
-    def test_a_round_trip_keeps_the_stars_and_the_logs(self):
-        self._roundtrip_setup()
-        with self._at(2026, 3, 4, 12):
-            before = self._starlight()
-            self.assertEqual(before["days"], ["2026-03-01", "2026-03-03"])
-            backup = self._exported()
-            shape = sorted(
-                (str(l["categoryCode"]), l["date"], l["durationMinutes"], l["createdAt"], l["bonusItem"])
-                for l in backup["logs"]
-                if l["durationMinutes"] <= 1440  # the fixture's oversized funding log
-            )
-            self.client.delete("/api/logs/clear-all/")
-            self.assertEqual(self._import_backup(backup).status_code, 201)
-            after = self._starlight()
-            self.assertEqual(after["days"], before["days"])
-            self.assertEqual(after["stars"], before["stars"])
-            again = sorted(
-                (str(l["categoryCode"]), l["date"], l["durationMinutes"], l["createdAt"], l["bonusItem"])
-                for l in self._exported()["logs"]
-                if l["durationMinutes"] < 1440
-            )
-            self.assertEqual(again, shape)
-            # The buff's BITS stay gone: only the base rate comes back.
-            self.assertFalse(StudyLog.objects.filter(user=self.user, bonus_bits__gt=0).exists())
-
     def test_importing_the_same_backup_twice_changes_nothing(self):
         self._roundtrip_setup()
         with self._at(2026, 3, 4, 12):
@@ -4586,11 +4346,11 @@ class SessionTimingAndEditTests(APITestCase):
             self.client.delete("/api/logs/clear-all/")
             self._import_backup(backup)
             count = StudyLog.objects.filter(user=self.user).count()
-            stars = self._stars()
+            balance = self._shop()["bits"]["balance"]
             res = self._import_backup(backup)
             self.assertEqual(res.data["imported_logs"], 0)
             self.assertEqual(StudyLog.objects.filter(user=self.user).count(), count)
-            self.assertEqual(self._stars(), stars)
+            self.assertEqual(self._shop()["bits"]["balance"], balance)
 
     def test_a_backup_from_before_stars_existed_still_imports(self):
         with self._at(2026, 3, 4, 12):
@@ -4599,7 +4359,7 @@ class SessionTimingAndEditTests(APITestCase):
                 {"logs": [{"date": "2026-03-01", "durationMinutes": 60, "createdAt": "2026-03-01T03:00:00Z", "starlight": {"stars": 14}}], "starlight": {"stars": 14, "days": []}}
             )
             self.assertEqual(res.status_code, 201)
-            self.assertEqual(self._stars(), 1)
+            self.assertEqual(res.data["imported_logs"], 1)
 
     def test_a_damaged_backup_never_breaks_the_import(self):
         now_logs = [
@@ -4686,29 +4446,6 @@ class SessionTimingAndEditTests(APITestCase):
             self.assertLessEqual(sum(_in_span(f, day) for f in FESTIVALS), 1, day)
 
     # Holes found in review
-
-    def test_back_dating_lights_no_star(self):
-        self._set_stars(0)
-        with self._at(2026, 3, 20, 12):
-            for days in (3, 10, 30):
-                res = self.client.post(
-                    "/api/logs/",
-                    {"duration_minutes": 1, "category": self.math.id, "date": (date(2026, 3, 20) - timedelta(days=days)).isoformat()},
-                    format="json",
-                ).data
-                self.assertNotIn("star_lit", res)
-            self.assertEqual(self._stars(), 0)
-
-    def test_a_log_a_little_late_still_lights_its_day(self):
-        self._set_stars(0)
-        with self._at(2026, 3, 20, 12):
-            res = self.client.post(
-                "/api/logs/",
-                {"duration_minutes": 30, "category": self.math.id, "date": "2026-03-18"},
-                format="json",
-            ).data
-            self.assertEqual(res["star_lit"][0]["stars"], 1)
-            self.assertEqual(self._starlight()["days"], ["2026-03-18"])
 
     def test_a_trophy_left_in_a_room_is_dropped_and_cannot_be_placed(self):
         open_the_shop(self.user)
@@ -5037,7 +4774,6 @@ class InvertedAndAttackTests(APITestCase):
             shop = self._shop()
             self.assertEqual(shop["active_challenge"]["struck"], 85 * 3)
             self.assertEqual(shop["bits"]["balance"], 50)
-            self.assertEqual(shop["bank"]["emergency_owed"], 0)
 
     def test_the_bounty_never_shrinks_below_the_stake(self):
         from .challenges import RAIDS
@@ -5259,6 +4995,9 @@ class FullBackupTests(APITestCase):
             ],
             "room": {"layout": "x", "slots": [1, {"layout": 3}], "active_slot": 99, "reserve": 5},
             "starlight": {"spends": [1, {"day": 3}], "last_guard": 1, "shop_salt": "x"},
+            "trades": [{"asset": "x"}, 5],
+            "bank": [{"kind": "loan", "amount": 9}],
+            "blessings": {"bindings": {"monolith": 5, "nope": "X"}, "cooldowns": "x"},
             "preferences": {"week_start": "nope", "language": 5, "timezone": "Nowhere/City"},
         }
         with self._at(2026, 3, 2, 12):
@@ -5269,33 +5008,10 @@ class FullBackupTests(APITestCase):
             self.assertEqual(self.client.get("/api/auth/me/").status_code, 200)
             self.assertEqual(res.data["restored_purchases"], 1)
 
-    def test_equal_wishes_on_one_day_all_come_back_once(self):
-        spends = [{"day": "2026-03-01", "n": 2}, {"day": "2026-03-01", "n": 2}]
-        economy = {"starlight": {"spends": spends}}
-        for _ in range(2):
-            self.client.post("/api/logs/import-backup/", {"logs": [], "economy": economy}, format="json")
-        self.assertEqual(UserProfile.objects.get(user=self.user).star_spends, spends)
-
     def test_too_many_purchases_are_refused_whole(self):
         rows = [{"item_id": "warm_up"}] * 20001
         res = self.client.post("/api/logs/import-backup/", {"logs": [], "economy": {"purchases": rows}}, format="json")
         self.assertEqual(res.status_code, 400)
-
-    def test_a_backup_keeps_an_omen_only_while_that_crate_is_on_the_shelf(self):
-        cases = [
-            ("2026-03-02T12:00:00Z", True),  # the coming change
-            ("2026-03-01T00:00:00Z", False),  # that crate has gone
-            ("9999-12-31T00:00:00Z", False),  # no omen outlives its crate
-            ("nope", False),
-            (None, False),
-        ]
-        for until, kept in cases:
-            UserProfile.objects.filter(user=self.user).update(crate_omen="", crate_omen_until=None)
-            economy = {"starlight": {"crate_omen": "warm_up", "crate_omen_until": until}}
-            with self._at(2026, 3, 2, 11):
-                res = self.client.post("/api/logs/import-backup/", {"logs": [], "economy": economy}, format="json")
-                self.assertEqual(res.status_code, 201, until)
-                self.assertEqual(self.client.get("/api/bits/").data["starlight"]["omen_id"] == "warm_up", kept, until)
 
     def test_an_end_time_without_an_offset_cannot_lock_the_shop(self):
         for ended in ("2026-03-02T00:00:00", "2026-03-02", "nope", 5):
@@ -5709,6 +5425,11 @@ class BreakEvenTests(APITestCase):
             "night_shift": "ON NIGHT 3, AT 3H A NIGHT",
             "focus_chip": "8 LOGS OF 50M+",
             "lucky_byte": "ABOUT 15H, ON AVERAGE",
+            "coin_flip": "ABOUT 9H, ON AVERAGE",
+            "solar_flare": "7H",
+            "twilight": "7H",
+            "pulse_engine": "10 LOGS OF 20\u201335M",
+            "one_shot_contract": "1 LOG OF 150M+",
             "deep_dive": "2 LOGS OF 4H, OR 4 OF 2H",
             "iron_contract": "ALL 3 DAYS DONE",
             "mystery_crate": "DEPENDS ON THE DRAW",
@@ -5792,13 +5513,6 @@ class BuffCooldownTests(APITestCase):
             self.assertEqual(self._buy("warm_up").status_code, 400)
         with self._at(2026, 3, 2, 21, 1):
             self.assertEqual(self._buy("warm_up").status_code, 201)
-
-    def test_a_wish_that_stops_the_guard_is_visible_in_the_state(self):
-        with self._at(2026, 3, 2, 12):
-            star = self.client.get("/api/bits/").data["starlight"]
-        for key in ("stars", "cost", "guard_on", "uses"):
-            self.assertIn(key, star)
-        self.assertNotIn("dawn", star["uses"])
 
     def test_another_buff_can_run_while_one_rests(self):
         self._use_up_warm_up()
@@ -5895,602 +5609,10 @@ class BuffCooldownTests(APITestCase):
         self.assertEqual(self._left(datetime(2026, 3, 2, 12, 30, tzinfo=dt_timezone.utc)), 35)
 
 
-class TradeTests(APITestCase):
-    """The TRADE tab (trade.py): prices, orders, the ledger and backups."""
-
-    NOW = datetime(2026, 11, 4, 12, 3, tzinfo=dt_timezone.utc)
-
-    def setUp(self):
-        self.user = User.objects.create_user(
-            username="trader", email="trader@example.com", password="s3cure-pass-123"
-        )
-        self.client.force_authenticate(user=self.user)
-        self.cat = Category.objects.create(user=self.user, code="AA", name="A")
-
-    def _at(self, moment=None):
-        return mock.patch("django.utils.timezone.now", return_value=moment or self.NOW)
-
-    def _study(self, minutes=6000, day=date(2026, 10, 1)):
-        return StudyLog.objects.create(
-            user=self.user, category=self.cat, duration_minutes=minutes, date=day
-        )
-
-    def _order(self, **body):
-        return self.client.post("/api/bits/trade/", body, format="json")
-
-    def _balance(self):
-        return self.client.get("/api/bits/").data["bits"]["balance"]
-
-    def test_the_future_never_leaves_the_server(self):
-        with self._at():
-            ensure = trade.market(self.NOW)
-            data = self.client.get("/api/bits/trade/").data
-        today = self.NOW.date()
-        tick = (12 * 3600 + 3 * 60) // trade.TICK_SECONDS
-        for asset in data["assets"]:
-            self.assertEqual(len(asset["ticks"]), trade.TICKS_PER_DAY + 1)
-            self.assertEqual(asset["ticks"][-1], asset["price"])
-            self.assertEqual(asset["ticks"][0], asset["day_ago"])
-            # Today's later ticks stay on the server.
-            row = MarketDay.objects.get(asset=asset["id"], day=today)
-            prev = MarketDay.objects.get(asset=asset["id"], day=today - timedelta(days=1))
-            path = [float(f"{p:.6g}") for p in trade.day_path(asset["id"], today, prev.close, row)]
-            self.assertEqual(asset["ticks"][-(tick + 1):], path[: tick + 1])
-            self.assertTrue(all(day < today.isoformat() for day, _ in asset["closes"]))
-            close = MarketDay.objects.get(asset=asset["id"], day=today).close
-            self.assertNotEqual(asset["price"], float(f"{close:.6g}"))
-            self.assertNotIn("state", asset)
-            self.assertNotIn("regime", asset)
-        self.assertEqual(set(ensure), set(trade.ASSETS))
-
-    def test_the_demo_snapshot_shows_the_packages_on_sale(self):
-        path = Path(settings.BASE_DIR).parent / "frontend" / "public" / "demo" / "snapshot.json"
-        data = json.loads(path.read_text(encoding="utf-8"))
-        state = data["/bits/trade/"]
-        self.assertEqual([a["id"] for a in state["assets"]], list(trade.ASSETS))
-        self.assertTrue(all(o["asset"] in trade.ASSETS for o in state["orders"]))
-        self.assertEqual(data["/bits/"]["bits"]["trade"], sum(o["bits"] for o in state["orders"]))
-        self.assertEqual(state["totals"]["invested"], sum(a["position"]["basis"] for a in state["assets"]))
-
-    def test_fifteen_packages_in_five_sectors_each_with_its_way_of_moving(self):
-        self.assertEqual(len(trade.ASSETS), 15)
-        sectors = {spec["sector"] for spec in trade.ASSETS.values()}
-        self.assertEqual(sectors, set(trade.SECTORS))
-        # The packages people may already hold keep their ids.
-        for kept in ("global_index", "tech_titans", "bio_venture", "quantum_coin"):
-            self.assertIn(kept, trade.ASSETS)
-        trade.ensure_market(self.NOW.date())
-        for asset, spec in trade.ASSETS.items():
-            with self.subTest(asset=asset):
-                rows = list(MarketDay.objects.filter(asset=asset).order_by("day"))
-                self.assertGreater(len(rows), 90)
-                self.assertTrue(all(0 < row.close < 1e9 for row in rows))
-                if spec["model"] == "cycle":
-                    self.assertTrue(all({"phase", "period", "swing"} <= set(row.state) for row in rows))
-                if spec["model"] == "momentum":
-                    self.assertTrue(all(row.state["regime"] in ("bull", "bear") for row in rows))
-
-    def test_sector_heat_moves_money_between_sectors_and_is_the_same_every_time(self):
-        day = self.NOW.date()
-        first = [trade._sector_heat(sector, day) for sector in trade._ROTATING]
-        trade._SPELLS.clear()
-        self.assertEqual(first, [trade._sector_heat(sector, day) for sector in trade._ROTATING])
-        # Mostly relative: what one sector gains another gives up.
-        raw = sum(trade._raw_heat(sector, day) for sector in trade._ROTATING)
-        self.assertLess(abs(sum(first)), abs(raw) + 1e-12)
-        self.assertEqual(trade._raw_heat("semis", trade.MARKET_EPOCH - timedelta(days=1)), 0.0)
-
-    def test_the_day_chart_is_a_rolling_24_hours_at_any_hour(self):
-        just_after_the_change = datetime(2026, 11, 5, 0, 2, tzinfo=dt_timezone.utc)
-        just_before = datetime(2026, 11, 4, 23, 58, tzinfo=dt_timezone.utc)
-        earlier = trade.market(just_before)
-        later = trade.market(just_after_the_change)
-        for asset in trade.ASSETS:
-            self.assertEqual(len(earlier[asset]["ticks"]), trade.TICKS_PER_DAY + 1)
-            self.assertEqual(len(later[asset]["ticks"]), trade.TICKS_PER_DAY + 1)
-            # One tick on, across the market day's change: the window just slides.
-            self.assertEqual(later[asset]["ticks"][:-1], earlier[asset]["ticks"][1:])
-            # The new day opens on the close before it.
-            close = MarketDay.objects.get(asset=asset, day=date(2026, 11, 4)).close
-            self.assertAlmostEqual(later[asset]["ticks"][-1], close)
-
-    def test_news_waits_for_its_tick(self):
-        with self._at():
-            trade.ensure_market(self.NOW.date())
-        row = MarketDay.objects.get(asset="bio_venture", day=self.NOW.date())
-        row.state = {**row.state, "event": {"tick": 100, "jump": 0.2, "headline": "LATER TODAY"}}
-        row.save()
-        trade._path.cache_clear()
-        early = datetime(2026, 11, 4, 1, 0, tzinfo=dt_timezone.utc)
-        headlines = [n["headline"] for n in trade.market(early)["bio_venture"]["news"]]
-        self.assertNotIn("LATER TODAY", headlines)
-        headlines = [n["headline"] for n in trade.market(self.NOW)["bio_venture"]["news"]]
-        self.assertIn("LATER TODAY", headlines)
-
-    def test_the_table_regenerates_the_same_prices(self):
-        trade.ensure_market(self.NOW.date())
-        before = list(MarketDay.objects.order_by("asset", "day").values_list("asset", "day", "close"))
-        MarketDay.objects.all().delete()
-        trade.ensure_market(self.NOW.date())
-        after = list(MarketDay.objects.order_by("asset", "day").values_list("asset", "day", "close"))
-        self.assertEqual(before, after)
-
-    def test_buying_waits_for_the_unlock(self):
-        self._study(trade.UNLOCK_MINUTES - 1)
-        with self._at():
-            res = self._order(asset="global_index", side="buy", amount=100)
-            self.assertEqual(res.status_code, 400)
-            self.assertFalse(self.client.get("/api/bits/trade/").data["unlocked"])
-
-    def test_a_position_can_still_be_sold_after_logs_are_deleted(self):
-        log = self._study()
-        with self._at():
-            self.assertEqual(self._order(asset="global_index", side="buy", amount=100).status_code, 201)
-            log.delete()
-            res = self._order(asset="global_index", side="sell", units="all")
-        self.assertEqual(res.status_code, 201, res.data)
-
-    def test_a_buy_takes_the_whole_amount_and_records_its_fee(self):
-        self._study()
-        with self._at():
-            before = self._balance()
-            res = self._order(asset="tech_titans", side="buy", amount=1000)
-            self.assertEqual(res.status_code, 201, res.data)
-            self.assertEqual(self._balance(), before - 1000)
-            self.assertEqual(res.data["shop"]["bits"]["balance"], before - 1000)
-        order = TradeOrder.objects.get(user=self.user)
-        self.assertEqual((order.bits, order.basis, order.fee), (-1000, 1000, 5))
-        expected = (1000 - 5) * trade.UNIT / order.price
-        self.assertEqual(order.units, int(expected))
-
-    def test_selling_at_a_gain_pays_fee_and_tax_and_at_a_loss_no_tax(self):
-        self._study()
-        with self._at():
-            self._order(asset="global_index", side="buy", amount=1000)
-        units = TradeOrder.objects.get(user=self.user).units
-        for factor, taxed in ((2.0, True), (0.5, False)):
-            with self.subTest(factor=factor), self._at(), mock.patch(
-                "tracker.trade.price_now", return_value=factor * 1000 * trade.UNIT / units
-            ):
-                TradeOrder.objects.filter(kind="sell").delete()
-                res = self._order(asset="global_index", side="sell", units="all")
-                self.assertEqual(res.status_code, 201, res.data)
-                sale = TradeOrder.objects.get(kind="sell")
-                gross = trade.value_of(units, sale.price)
-                self.assertEqual(sale.fee, trade.fee_for(gross, 20))
-                self.assertEqual(sale.basis, -1000)
-                gain = gross - sale.fee - 1000
-                self.assertEqual(sale.tax, max(0, gain) // 5)
-                self.assertEqual(sale.tax > 0, taxed)
-                self.assertEqual(sale.bits, gross - sale.fee - sale.tax)
-
-    def test_partial_sale_moves_its_share_of_the_principal(self):
-        self._study()
-        with self._at():
-            self._order(asset="global_index", side="buy", amount=1000)
-            units = TradeOrder.objects.get(user=self.user).units
-            self._order(asset="global_index", side="sell", units=units // 2)
-            self.assertEqual(trade.positions(self.user)["global_index"][1], 500)
-            # More than is held just sells what is held.
-            self._order(asset="global_index", side="sell", units=units * 10)
-            self.assertNotIn("global_index", trade.positions(self.user))
-
-    def test_the_cap_counts_principal_only(self):
-        self._study(60000)
-        spec = trade.ASSETS["quantum_coin"]
-        with self._at():
-            self.assertEqual(self._order(asset="quantum_coin", side="buy", amount=spec["cap"]).status_code, 201)
-            res = self._order(asset="quantum_coin", side="buy", amount=10)
-            self.assertEqual(res.status_code, 400)
-            self.assertIn("0 left", res.data["detail"])
-            self._order(asset="quantum_coin", side="sell", units="all")
-            self.assertEqual(self._order(asset="quantum_coin", side="buy", amount=10).status_code, 201)
-
-    def test_bad_orders_are_refused(self):
-        self._study()
-        before = TradeOrder.objects.count()
-        with self._at():
-            for body in (
-                {"asset": "nope", "side": "buy", "amount": 100},
-                {"asset": "global_index", "side": "hold", "amount": 100},
-                {"asset": "global_index", "side": "buy", "amount": 5},
-                {"asset": "global_index", "side": "buy", "amount": 10.5},
-                {"asset": "global_index", "side": "buy", "amount": True},
-                {"asset": "global_index", "side": "buy", "amount": 99999999},
-                {"asset": "global_index", "side": "buy", "amount": 1000000},
-                {"asset": "global_index", "side": "sell", "units": "all"},
-                {"asset": ["global_index"], "side": "buy", "amount": 100},
-            ):
-                with self.subTest(body=body):
-                    self.assertEqual(self._order(**body).status_code, 400)
-        self.assertEqual(TradeOrder.objects.count(), before)
-
-    def test_summary_and_reset(self):
-        self._study()
-        with self._at():
-            base = self._balance()
-            self._order(asset="global_index", side="buy", amount=300)
-            summary = self.client.get("/api/bits/").data["bits"]
-            self.assertEqual(summary["trade"], -300)
-            self.assertEqual(summary["balance"], base - 300)
-            self.client.post("/api/bits/reset/", {}, format="json")
-            self.assertEqual(self._balance(), base)
-        self.assertFalse(TradeOrder.objects.filter(user=self.user).exists())
-
-    def test_clearing_the_logs_clears_the_positions(self):
-        self._study()
-        with self._at():
-            self._order(asset="global_index", side="buy", amount=300)
-            self.assertEqual(self.client.delete("/api/logs/clear-all/").status_code, 200)
-            self.assertEqual(self._balance(), 0)
-        self.assertFalse(TradeOrder.objects.filter(user=self.user).exists())
-
-    def test_a_backup_brings_the_trades_back_once(self):
-        self._study()
-        day_one = datetime(2026, 11, 1, 10, 0, tzinfo=dt_timezone.utc)
-        with self._at(day_one):
-            self._order(asset="tech_titans", side="buy", amount=2000)
-        with self._at():
-            self._order(asset="global_index", side="buy", amount=500)
-            self._order(asset="global_index", side="sell", units="all")
-            economy = json.loads(json.dumps(self.client.get("/api/logs/export-economy/").data))
-            before = self._balance()
-            rows = sorted(
-                TradeOrder.objects.values_list("asset", "kind", "units", "bits", "basis", "created_at")
-            )
-            self.assertEqual(len(rows), 3)
-            TradeOrder.objects.all().delete()
-            restore_economy(self.user, economy, {})
-            self.assertEqual(sorted(TradeOrder.objects.values_list("asset", "kind", "units", "bits", "basis", "created_at")), rows)
-            self.assertEqual(self._balance(), before)
-            restore_economy(self.user, economy, {})
-            self.assertEqual(TradeOrder.objects.count(), 3)
-
-    def test_a_backup_cannot_oversell_or_flip_signs(self):
-        stamp = "2026-10-01T00:00:00+00:00"
-        later = "2026-10-02T00:00:00+00:00"
-        restore_economy(
-            self.user,
-            {
-                "trades": [
-                    {"asset": "global_index", "kind": "buy", "units": 5, "price": 1000.0, "bits": 100, "basis": 100, "created_at": stamp},
-                    {"asset": "global_index", "kind": "sell", "units": 500, "price": 1000.0, "bits": 99, "basis": 100, "created_at": later},
-                    {"asset": "nope", "kind": "buy", "units": 5, "price": 1.0, "bits": 100, "created_at": stamp},
-                    {"asset": "tech_titans", "kind": "dividend", "bits": 5, "created_at": stamp},
-                    {"asset": "tech_titans", "kind": "mint", "bits": 5, "created_at": stamp},
-                    "junk",
-                ]
-            },
-            {},
-        )
-        order = TradeOrder.objects.get()
-        self.assertEqual((order.kind, order.units, order.bits, order.basis), ("buy", 5, -100, 100))
-
-
 @without_festival_pass
-class BlessingTests(APITestCase):
-    """BLESSINGS (blessings.py): opened by hours, bought with BITS, one worn, attuning, a bonus per log."""
-
-    def setUp(self):
-        self.user = User.objects.create_user(
-            username="blessed", email="blessed@example.com", password="s3cure-pass-123"
-        )
-        self.client.force_authenticate(user=self.user)
-        UserProfile.objects.update_or_create(user=self.user, defaults={"timezone": "UTC"})
-        self.cat = Category.objects.create(user=self.user, code="AA", name="A")
-        self.other = Category.objects.create(user=self.user, code="BB", name="B")
-
-    def _at(self, *args):
-        return mock.patch("django.utils.timezone.now", return_value=datetime(*args, tzinfo=dt_timezone.utc))
-
-    def _hours(self, hours, day=date(2026, 1, 1), category=None):
-        StudyLog.objects.create(user=self.user, category=category or self.cat, duration_minutes=hours * 60, date=day)
-
-    def _wear(self, blessing_id):
-        return self.client.post("/api/bits/blessing/", {"id": blessing_id}, format="json")
-
-    def _own(self, *ids):
-        """Unlocked (for nothing)."""
-        for blessing_id in ids:
-            BitPurchase.objects.create(user=self.user, item_id=blessings.UNLOCK_PREFIX + blessing_id, price=0)
-
-    def _attuned(self, blessing_id):
-        """Worn at full strength (put on long ago)."""
-        UserProfile.objects.filter(user=self.user).update(
-            blessing=blessing_id, blessing_since=datetime(2020, 1, 1, tzinfo=dt_timezone.utc)
-        )
-
-    def _commit(self, minutes, day="2026-03-04", category=None):
-        res = self.client.post(
-            "/api/logs/",
-            {"category": (category or self.cat).id, "duration_minutes": minutes, "date": day, "topic": ""},
-            format="json",
-        )
-        self.assertEqual(res.status_code, 201, res.data)
-        return StudyLog.objects.get(pk=res.data["id"])
-
-    def test_the_hours_open_it_unlock_pays_once_and_wear_pays_each_time(self):
-        self._hours(9)
-        with self._at(2026, 3, 4, 12):
-            state = self.client.get("/api/bits/").data["blessings"]
-            self.assertEqual(state["hours"], 9)
-            self.assertFalse(any(b["open"] or b["unlocked"] for b in state["items"]))
-            unlock = lambda b: self.client.post("/api/bits/blessing/", {"unlock": b}, format="json")
-            self.assertEqual(unlock("steady").status_code, 400)  # sealed until 10 h
-            self._hours(41)  # 50 hours: 5,000 BITS
-            self.assertEqual(self._wear("steady").status_code, 400)  # open, not unlocked
-            before = self.client.get("/api/bits/").data["bits"]["balance"]
-            res = unlock("steady")
-            self.assertEqual(res.status_code, 200, res.data)
-            item = next(b for b in res.data["blessings"]["items"] if b["id"] == "steady")
-            self.assertEqual((item["unlocked"], item["unlock_price"], item["price"]), (True, 2_400, 100))
-            self.assertEqual(res.data["bits"]["balance"], before - 2_400)
-            self.assertEqual(unlock("steady").status_code, 400)  # once
-            self.assertIsNone(res.data["blessings"]["worn"])  # unlocking doesn't put it on
-            res = self._wear("steady")
-            self.assertEqual(res.status_code, 200, res.data)
-            self.assertEqual(res.data["bits"]["balance"], before - 2_500)
-            self.assertEqual(res.data["blessings"]["worn"], "steady")
-            res = self._wear("steady")  # already on: nothing more to pay
-            self.assertEqual(res.data["bits"]["balance"], before - 2_500)
-            res = self._wear("")
-            self.assertIsNone(res.data["blessings"]["worn"])
-            item = next(b for b in res.data["blessings"]["items"] if b["id"] == "steady")
-            self.assertTrue(item["cooling_until"].startswith("2026-03-05T12:00"))  # C: a day
-            res = self._wear("steady")
-            self.assertEqual(res.status_code, 400)
-            self.assertIn("resting", res.data["detail"])
-        with self._at(2026, 3, 5, 12, 1):
-            res = self._wear("steady")
-            self.assertEqual(res.status_code, 200)
-            self.assertEqual(res.data["bits"]["balance"], before - 2_600)  # the wear again, not the unlock
-
-    def test_not_enough_bits(self):
-        self._hours(100)  # 10,000 BITS
-        self._own("steady")
-        with self._at(2026, 3, 4, 12):
-            BitPurchase.objects.create(user=self.user, item_id="test-spend", price=9_950)
-            res = self._wear("steady")  # 100 > 50 left
-            self.assertEqual(res.status_code, 400)
-            self.assertIn("Not enough", res.data["detail"])
-            self.assertIsNone(self.client.get("/api/bits/").data["blessings"]["worn"])
-
-    def test_a_worn_blessing_pays_on_each_new_log_and_counts_in_the_balance(self):
-        self._hours(20)
-        self._own("steady")
-        with self._at(2026, 3, 4, 12):
-            self._attuned("steady")
-            before = self.client.get("/api/bits/").data["bits"]["balance"]
-            log = self._commit(100)
-            self.assertEqual((log.blessing, log.blessing_bits, log.blessing_pct), ("steady", 7, 100))
-            self.assertEqual(self.client.get("/api/bits/").data["bits"]["balance"], before + 166 + 7)
-            self.assertEqual(self.client.get(f"/api/logs/{log.id}/").data["blessing_bits"], 7)
-
-    def test_attunement_starts_at_40_and_grows_10_a_day(self):
-        self._hours(20)
-        self._own("steady")
-        with self._at(2026, 3, 4, 12):
-            self.assertEqual(self._wear("steady").status_code, 200)
-            state = self.client.get("/api/bits/").data["blessings"]
-            self.assertEqual(state["attunement"], 40)
-            self.assertTrue(state["attuned_at"].startswith("2026-03-10T12:00"))
-            self.assertEqual(self._commit(600).blessing_bits, 16)  # 4% of 1,000 at 40%
-        with self._at(2026, 3, 6, 13):
-            self.assertEqual(self.client.get("/api/bits/").data["blessings"]["attunement"], 60)
-            self.assertEqual(self._wear("steady").status_code, 200)  # the same one again: no restart
-            self.assertEqual(self.client.get("/api/bits/").data["blessings"]["attunement"], 60)
-        with self._at(2026, 3, 20, 12):
-            state = self.client.get("/api/bits/").data["blessings"]
-            self.assertEqual((state["attunement"], state["attuned_at"]), (100, None))
-
-    def test_changing_starts_the_new_one_over(self):
-        self._hours(60)
-        self._own("steady", "grace")
-        with self._at(2026, 3, 4, 12):
-            self._attuned("steady")
-            self.assertEqual(self._wear("grace").status_code, 200)
-            self.assertEqual(self.client.get("/api/bits/").data["blessings"]["attunement"], 40)
-            self.assertEqual(self._wear("").status_code, 200)
-            self.assertIsNone(self.client.get("/api/bits/").data["blessings"]["worn"])
-
-    def test_grace_rounds_the_minutes_up(self):
-        self._hours(60)
-        self._own("grace")
-        with self._at(2026, 3, 4, 12):
-            self._attuned("grace")
-            self.assertEqual(self._commit(52).blessing_bits, 91 - 86)
-            self.assertEqual(self._commit(55).blessing_bits, 0)
-            self.assertEqual(self._commit(8).blessing_bits, 0)  # under 10 minutes
-            self.assertEqual(self._commit(12).blessing_bits, 5)  # the third of the day
-            self.assertEqual(self._commit(12).blessing_bits, 5)  # the fourth
-            self.assertEqual(self._commit(12).blessing_bits, 0)  # four a day
-
-    def test_first_light_only_on_the_days_first_log_of_45_minutes(self):
-        self._hours(100)
-        self._own("first_light")
-        with self._at(2026, 3, 4, 12):
-            self._attuned("first_light")
-            self.assertEqual(self._commit(45).blessing_bits, 15)
-            self.assertEqual(self._commit(45).blessing_bits, 0)
-            self.assertEqual(self._commit(40, day="2026-03-03").blessing_bits, 0)  # too short
-            self.assertEqual(self._commit(60, day="2026-03-03").blessing_bits, 0)  # not the first
-
-    def test_conditions(self):
-        self._hours(5000, day=date(2026, 1, 1))
-        self._own(*blessings.BLESSINGS)
-        cases = [
-            ("marathon", 60, "2026-03-04", 0),
-            ("marathon", 120, "2026-03-04", 16),
-            ("marathon", 180, "2026-03-04", 42),
-            ("sprinter", 30, "2026-03-04", 8),
-            ("sprinter", 45, "2026-03-04", 0),
-            ("sprinter", 5, "2026-03-04", 0),
-            ("sabbath", 60, "2026-03-07", 15),  # a Saturday
-            ("sabbath", 60, "2026-03-04", 0),
-        ]
-        for i, (blessing_id, minutes, day, expected) in enumerate(cases):
-            with self.subTest(blessing=blessing_id, minutes=minutes), self._at(2026, 3, 10 + i, 12):
-                self._attuned(blessing_id)
-                self.assertEqual(self._commit(minutes, day=day).blessing_bits, expected)
-
-    def test_sprinter_pays_on_the_first_six_short_logs_a_day(self):
-        self._hours(250)
-        self._own("sprinter")
-        with self._at(2026, 3, 4, 12):
-            self._attuned("sprinter")
-            paid = [self._commit(30).blessing_bits for _ in range(7)]
-            self.assertEqual(paid, [8, 8, 8, 8, 8, 8, 0])
-
-    def test_hearth_grows_with_the_streak_before_the_day(self):
-        self._hours(750, day=date(2025, 1, 1))
-        self._own("hearth")
-        with self._at(2026, 3, 30, 12):
-            self._attuned("hearth")
-            self.assertEqual(self._commit(60, day="2026-03-04").blessing_bits, 0)  # nothing on the 3rd
-            self.assertEqual(self._commit(60, day="2026-03-05").blessing_bits, 1)  # the 4th
-            self.assertEqual(self._commit(60, day="2026-03-06").blessing_bits, 2)
-            for d in range(7, 16):
-                self._hours(1, day=date(2026, 3, d))
-            self.assertEqual(self._commit(100, day="2026-03-16").blessing_bits, 12)  # 12 days: capped at 7%
-            StudyLog.objects.create(user=self.user, category=self.cat, duration_minutes=30, date=date(2026, 3, 17))
-            # A day under an hour breaks the streak.
-            self.assertEqual(self._commit(100, day="2026-03-18").blessing_bits, 0)
-
-    def test_homecoming_and_tenacity_read_the_other_logs(self):
-        self._hours(5000, day=date(2026, 1, 1), category=self.other)
-        self._own("homecoming", "tenacity")
-        with self._at(2026, 3, 20, 12):
-            self._attuned("homecoming")
-            # BB was last logged on Jan 1: more than three days back.
-            self.assertEqual(self._commit(60, day="2026-03-06", category=self.other).blessing_bits, 25)
-            self.assertEqual(self._commit(60, day="2026-03-07", category=self.other).blessing_bits, 0)
-            self.assertEqual(self._commit(60, day="2026-03-08").blessing_bits, 0)  # AA: never before
-            self._attuned("tenacity")
-            got = [self._commit(m, day="2026-03-09").blessing_bits for m in (60, 10, 60, 60, 60, 60)]
-            self.assertEqual(got, [0, 0, 0, 6, 10, 15])  # the 10-minute one doesn't count
-
-    def test_ascendants_tide_is_secret_per_day_and_the_same_for_the_day(self):
-        self._hours(5000)
-        self._own("ascendant")
-        tides = {blessings.tide(self.user.id, date(2026, 3, d), 18) for d in range(1, 29)}
-        self.assertTrue(tides <= set(range(19)) and len(tides) > 4)
-        with self._at(2026, 3, 20, 12):
-            self._attuned("ascendant")
-            first, second = self._commit(600, day="2026-03-05"), self._commit(600, day="2026-03-05")
-            expected = blessings.tide(self.user.id, date(2026, 3, 5), 18) * 10
-            self.assertEqual(first.blessing_bits, min(120, expected))
-            self.assertEqual(first.blessing_bits, second.blessing_bits)
-            self.assertEqual(self._commit(40, day="2026-03-05").blessing_bits, 0)  # under 45 minutes
-
-    def test_homecoming_pays_the_first_log_back_at_most_twice_a_day(self):
-        cats = [Category.objects.create(user=self.user, code=f"C{i}", name=f"C{i}") for i in range(3)]
-        for cat in cats:
-            self._hours(400, day=date(2026, 1, 1), category=cat)
-        self._own("homecoming")
-        with self._at(2026, 3, 20, 12):
-            self._attuned("homecoming")
-            got = [self._commit(60, day="2026-03-06", category=c).blessing_bits for c in (cats[0], cats[0], cats[1], cats[2])]
-            self.assertEqual(got, [25, 0, 25, 0])  # once per subject, twice a day
-            self.assertEqual(self._commit(20, day="2026-03-10", category=cats[2]).blessing_bits, 0)  # under 30 minutes
-
-    def test_still_water_and_resonance_read_the_buff(self):
-        self._hours(1000)
-        self._own("still_water", "resonance")
-        with self._at(2026, 3, 4, 12):
-            self._attuned("still_water")
-            self.assertEqual(self._commit(60).blessing_bits, 12)
-            self.assertEqual(self._commit(10).blessing_bits, 0)  # under 15 minutes
-            self.assertIn(self.client.post("/api/bits/buy/", {"item_id": "overclock"}, format="json").status_code, (200, 201))
-            self.assertEqual(self._commit(60).blessing_bits, 0)  # a buff paid on it
-            self._attuned("resonance")
-            log = self._commit(120)
-            self.assertGreater(log.bonus_bits, 150)
-            self.assertEqual(log.blessing_bits, round(log.bonus_bits * 0.15))  # 15% of what the buff paid
-        with self._at(2026, 3, 9, 12):
-            self.assertEqual(self._commit(60).blessing_bits, 0)  # no buff, nothing to ring with
-
-    def test_constellation_pays_with_the_worn_charms_stars(self):
-        self._hours(2500, day=date(2026, 1, 1))
-        self._own("constellation")
-        for d in range(1, 9):
-            StudyLog.objects.create(
-                user=self.user, category=self.cat, duration_minutes=30, date=date(2026, 3, d),
-            )
-        for d in range(1, 9):
-            StudyLog.objects.filter(user=self.user, date=date(2026, 3, d)).update(
-                created_at=datetime(2026, 3, d, 12, tzinfo=dt_timezone.utc)
-            )
-        UserProfile.objects.filter(user=self.user).update(
-            charm="astra", charm_log=[{"at": "2020-01-01T00:00:00+00:00", "charm": "astra"}]
-        )
-        with self._at(2026, 3, 9, 12):
-            self._attuned("constellation")
-            stars = charms.star_count(self.user, "astra")
-            self.assertGreater(stars, 5)
-            # Today lights one more as the day ends.
-            self.assertEqual(self._commit(600, day="2026-03-09").blessing_bits, min(120, (stars + 1) * 10))
-            self.assertEqual(self._commit(20, day="2026-03-09").blessing_bits, 0)  # under 30 minutes
-
-    def test_ranks_and_affinities_are_shown(self):
-        with self._at(2026, 3, 4, 12):
-            items = {b["id"]: b for b in self.client.get("/api/bits/").data["blessings"]["items"]}
-            self.assertEqual((items["steady"]["rank"], items["resonance"]["affinity"]), ("C", "BUFFED"))
-            self.assertEqual({b["rank"] for b in items.values()}, {"C", "B", "A", "S"})
-
-    def test_editing_the_minutes_works_the_bonus_out_again_as_committed(self):
-        self._hours(5000)
-        self._own("marathon", "steady")
-        with self._at(2026, 3, 4, 12):
-            self.assertEqual(self._wear("marathon").status_code, 200)  # 40%
-            log = self._commit(60)
-            self.assertEqual((log.blessing_bits, log.blessing_pct), (0, 40))
-            self._attuned("steady")
-            res = self.client.patch(f"/api/logs/{log.id}/", {"duration_minutes": 180}, format="json")
-            self.assertEqual(res.status_code, 200, res.data)
-            log.refresh_from_db()
-            self.assertEqual((log.blessing, log.blessing_bits), ("marathon", 17))  # 42 at 40%
-
-    def test_a_bits_reset_takes_the_blessings_and_their_bonuses(self):
-        self._hours(20)
-        self._own("steady")
-        with self._at(2026, 3, 4, 12):
-            self._wear("steady")
-            self._commit(600)
-            res = self.client.post("/api/bits/reset/", {}, format="json")
-            self.assertEqual(res.status_code, 200)
-            self.assertEqual(StudyLog.objects.filter(user=self.user, blessing_bits__gt=0).count(), 0)
-            self.assertIsNone(res.data["blessings"]["worn"])
-            self.assertFalse(any(b["cooling_until"] or b["unlocked"] for b in res.data["blessings"]["items"]))
-            self.assertEqual(res.data["blessings"]["earned"], 0)
-
-    def test_a_backup_brings_the_bonus_and_the_purchase_back(self):
-        self._hours(20)
-        self._own("steady")
-        with self._at(2026, 3, 4, 12):
-            self._wear("steady")
-            log = self._commit(60)
-            entry = {
-                "date": "2026-03-04",
-                "durationMinutes": 60,
-                "categoryCode": "AA",
-                "createdAt": log.created_at.isoformat(),
-                "blessing": "steady",
-                "blessingBits": 2,
-            }
-            StudyLog.objects.filter(pk=log.pk).delete()
-            economy = self.client.get("/api/logs/export-economy/").data
-            payload = json.loads(json.dumps({"logs": [entry], "economy": economy}, default=str))
-            res = self.client.post("/api/logs/import-backup/", payload, format="json")
-            self.assertEqual(res.status_code, 201, res.data)
-            restored = StudyLog.objects.get(user=self.user, duration_minutes=60)
-            self.assertEqual((restored.blessing, restored.blessing_bits), ("steady", 2))
-            BitPurchase.objects.filter(user=self.user).delete()
-            res = self.client.post("/api/logs/import-backup/", payload, format="json")
-            self.assertTrue(BitPurchase.objects.filter(user=self.user, item_id="blessing:steady").exists())
-
-
-class CharmShieldBankTests(APITestCase):
-    """CHARMS (charms.py), SHIELDs against the raids (attacks.py), TYPBOX BANK (bank.py)."""
+class EconomyOverhaulTests(APITestCase):
+    """BANK, TRADE and STARLIGHT are gone; BLESSINGS bind to categories; the
+    new BOSS RAIDs and RIVALs (and their INVERTED sides) fight by their rules."""
 
     def setUp(self):
         for name, value in (("active_on", None), ("is_active", False)):
@@ -6499,15 +5621,16 @@ class CharmShieldBankTests(APITestCase):
             self.addCleanup(patcher.stop)
         self.tokyo = ZoneInfo("Asia/Tokyo")
         self.user = User.objects.create_user(
-            username="charmer", email="charmer@example.com", password="s3cure-pass-123"
+            username="overhaul", email="overhaul@example.com", password="s3cure-pass-123"
         )
         self.client.force_authenticate(user=self.user)
         UserProfile.objects.update_or_create(user=self.user, defaults={"timezone": "Asia/Tokyo"})
         with self._at(2026, 1, 1):
-            StudyLog.objects.create(user=self.user, duration_minutes=60 * 1200, date=date(2026, 1, 1))
-        # Every charm unlocked (for nothing); test_charms_start_locked_and_unlock_once covers unlocking.
-        for charm in charms.CHARMS:
-            BitPurchase.objects.create(user=self.user, item_id=charms.UNLOCK_PREFIX + charm, price=0)
+            # 1,000 hours: every blessing open, 100,000 BITS to fight with.
+            StudyLog.objects.create(user=self.user, duration_minutes=60 * 1000, date=date(2026, 1, 1))
+        self.a = Category.objects.create(user=self.user, code="AA", name="A", weekly_target_hours=2)
+        self.b = Category.objects.create(user=self.user, code="BB", name="B")
+        self.c = Category.objects.create(user=self.user, code="CC", name="C")
 
     def _at(self, *args):
         return mock.patch("django.utils.timezone.now", return_value=datetime(*args, tzinfo=self.tokyo))
@@ -6515,543 +5638,929 @@ class CharmShieldBankTests(APITestCase):
     def _shop(self):
         return self.client.get("/api/bits/").data
 
-    def _log(self, minutes):
-        res = self.client.post("/api/logs/", {"duration_minutes": minutes, "topic": ""}, format="json")
+    def _buy(self, item_id, **extra):
+        return self.client.post("/api/bits/buy/", {"item_id": item_id, **extra}, format="json")
+
+    def _log(self, minutes, category=None, timer=False):
+        res = self.client.post(
+            "/api/logs/",
+            {"category": category.id if category else None, "duration_minutes": minutes, "topic": "", "via_timer": timer},
+            format="json",
+        )
         self.assertEqual(res.status_code, 201, res.data)
         return res.data
 
-    def _post(self, path, body):
-        return self.client.post(f"/api/bits/{path}/", body, format="json")
+    def _bind(self, blessing_id, category):
+        return self.client.post("/api/bits/blessing/", {"bind": blessing_id, "category": category.id}, format="json")
+
+    def _unbind(self, blessing_id):
+        return self.client.post("/api/bits/blessing/", {"unbind": blessing_id}, format="json")
+
+    def _item(self, blessing_id):
+        return next(i for i in self._shop()["blessings"]["items"] if i["id"] == blessing_id)
+
+    def _beat(self, item_id, outcome):
+        for _ in range(INVERT_AT):
+            BitPurchase.objects.create(
+                user=self.user,
+                item_id=item_id,
+                price=0,
+                remaining_uses=0,
+                expires_at=datetime(2026, 1, 2, tzinfo=self.tokyo),
+                state={"outcome": outcome},
+            )
+
+    def _raid(self, key, *at):
+        if key.endswith("_inverted"):
+            self._beat("raid_" + key[: -len("_inverted")], "down")
+        with self._at(*at):
+            res = self._buy("raid_" + key)
+            self.assertEqual(res.status_code, 201, res.data)
+
+    def _hp(self):
+        return self._shop()["active_challenge"]["hp"]
+
+    # ------------------------------------------------------------------
+    # Phase 1: the removed systems
+    # ------------------------------------------------------------------
+
+    def test_removed_endpoints_are_gone(self):
+        for path in ("bank", "trade", "starlight", "charm"):
+            self.assertEqual(self.client.post(f"/api/bits/{path}/", {}, format="json").status_code, 404, path)
+        self.assertEqual(self.client.get("/api/bits/trade/").status_code, 404)
+
+    def test_removed_models_and_fields_are_gone(self):
+        for model in ("BankEntry", "TradeOrder", "MarketDay"):
+            with self.assertRaises(LookupError):
+                django_apps.get_model("tracker", model)
+        fields = {f.name for f in UserProfile._meta.get_fields()}
+        for gone in ("star_spends", "last_guard", "crate_omen", "crate_omen_until", "shop_salt", "charm", "charm_log", "shields"):
+            self.assertNotIn(gone, fields)
+        for module in ("bank", "trade", "charms", "wishes"):
+            with self.assertRaises(ImportError):
+                import_module(f"tracker.{module}")
+
+    def test_the_shop_state_has_no_removed_sections(self):
+        with self._at(2026, 3, 2, 12):
+            shop = self._shop()
+        for key in ("starlight", "bank", "trade", "charms", "wishes", "crate_omen"):
+            self.assertNotIn(key, shop)
+        self.assertEqual(set(shop["bits"]), {"balance", "earned", "spent", "payouts", "per_hour"})
+        self.assertEqual(set(shop["defense"]), {"events"})
+
+    def test_legacy_charm_rows_are_refunded_by_the_migration(self):
+        refund = import_module("tracker.migrations.0042_refund_legacy_charms_blessings")
+        for item_id, price in (
+            ("unlock:charm:astra", 3000),
+            ("charm:nova", 500),
+            ("blessing:steady", 100),
+            ("unlock:blessing:ember", 2000),
+        ):
+            BitPurchase.objects.create(user=self.user, item_id=item_id, price=price)
+        with self._at(2026, 3, 2, 12):
+            self.assertEqual(self._buy("warm_up").status_code, 201)
+            self.assertEqual(self._shop()["bits"]["spent"], 5600 + 400)
+            refund.refund_legacy_purchases(django_apps, None)
+            bits = self._shop()["bits"]
+        self.assertEqual(bits["spent"], 400)  # the buff stays spent
+        self.assertEqual(bits["balance"], 100_000 - 400)
+        self.assertEqual(
+            list(BitPurchase.objects.filter(user=self.user).values_list("item_id", flat=True)),
+            ["warm_up"],
+        )
+
+    def test_a_failing_buff_simply_ends(self):
+        with self._at(2026, 3, 2, 12):
+            self.assertEqual(self._buy("focus_chip").status_code, 201)
+            self._log(10)
+            self.assertIsNone(self._shop()["active_buff"])
+
+    def test_a_legacy_backup_imports_cleanly(self):
+        economy = {
+            "purchases": [
+                {"item_id": "unlock:charm:astra", "price": 3000, "created_at": "2026-02-01T00:00:00Z"},
+                {"item_id": "blessing:steady", "price": 100, "created_at": "2026-02-01T00:00:00Z",
+                 "expires_at": "2026-02-02T00:00:00Z"},
+                {"item_id": "charm:../../etc", "price": 1, "created_at": "2026-02-01T00:00:00Z"},
+            ],
+            "trades": [{"asset": "global_index", "kind": "buy", "units": 5, "bits": 800, "price": 1.0,
+                        "created_at": "2026-02-01T00:00:00Z"}],
+            "bank": [{"kind": "loan", "plan": "study", "amount": 5000, "created_at": "2026-02-01T00:00:00Z"}],
+            "starlight": {"spends": [{"day": "2026-02-01", "n": 7}], "charm": "astra", "shields": [],
+                          "crate_omen": "hyperdrive", "shop_salt": 3},
+        }
+        logs = [{"date": "2026-02-01", "durationMinutes": 60, "createdAt": "2026-02-01T03:00:00Z",
+                 "blessing": "steady", "blessingBits": 4, "viaTimer": True}]
+        with self._at(2026, 3, 2, 12):
+            res = self.client.post("/api/logs/import-backup/", {"logs": logs, "economy": economy}, format="json")
+            self.assertEqual(res.status_code, 201, res.data)
+            # The retired charm / blessing purchases were refunded (0042):
+            # an old backup never debits them again.
+            self.assertEqual(res.data["restored_purchases"], 0)
+            log = StudyLog.objects.get(user=self.user, date=date(2026, 2, 1))
+            # A retired blessing keeps what it earned; the TIMER flag comes back.
+            self.assertEqual((log.blessing, log.blessing_bits, log.via_timer), ("steady", 4, True))
+            bits = self._shop()["bits"]
+        self.assertEqual(bits["spent"], 0)
+        self.assertEqual(bits["balance"], 100_000 + 100 + 4)
+
+    def test_the_furniture_lineup_has_no_salt(self):
+        from .furniture import lineup_for
+
+        with self.assertRaises(TypeError):
+            lineup_for(1, 3, 10, 5)
+
+    # ------------------------------------------------------------------
+    # Phase 2: category-bound BLESSINGS
+    # ------------------------------------------------------------------
+
+    def test_blessings_open_by_hours_alone(self):
+        rookie = User.objects.create_user(username="rookie", email="rookie@example.com", password="s3cure-pass-123")
+        cat = Category.objects.create(user=rookie, code="R", name="R")
+        StudyLog.objects.create(user=rookie, duration_minutes=60 * 30)
+        self.client.force_authenticate(user=rookie)
+        items = {i["id"]: i for i in self.client.get("/api/bits/").data["blessings"]["items"]}
+        self.assertEqual([k for k, i in items.items() if i["open"]], ["monolith", "metronome"])
+        self.assertEqual(self._bind("metronome", cat).status_code, 200)
+        self.assertEqual(self._bind("target_lock", cat).status_code, 400)
+        # Nothing was paid for it.
+        self.assertFalse(BitPurchase.objects.filter(user=rookie).exists())
+
+    def test_one_blessing_per_category_and_one_category_per_blessing(self):
+        with self._at(2026, 3, 2, 12):
+            self.assertEqual(self._bind("monolith", self.a).status_code, 200)
+            self.assertEqual(self._bind("monolith", self.a).status_code, 200)  # already there
+            self.assertEqual(self._bind("metronome", self.a).status_code, 400)
+            self.assertEqual(self._bind("monolith", self.b).status_code, 400)
+            self.assertEqual(self._bind("metronome", self.b).status_code, 200)
+            item = self._item("monolith")
+            self.assertEqual(item["category"]["code"], "AA")
+            self.assertEqual(self._shop()["blessings"]["bound"], 2)
+            self.assertEqual(
+                UserProfile.objects.get(user=self.user).blessing_bindings,
+                {"monolith": self.a.id, "metronome": self.b.id},
+            )
+
+    def test_unbinding_is_free_but_rests_a_day(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("monolith", self.a)
+            self.assertEqual(self._unbind("monolith").status_code, 200)
+            self.assertEqual(self._unbind("monolith").status_code, 400)  # not bound
+            self.assertEqual(self._bind("monolith", self.b).status_code, 400)
+            self.assertIsNotNone(self._item("monolith")["cooling_until"])
+            # The category it left is free for another at once.
+            self.assertEqual(self._bind("metronome", self.a).status_code, 200)
+        with self._at(2026, 3, 3, 11, 59):
+            self.assertEqual(self._bind("monolith", self.b).status_code, 400)
+        with self._at(2026, 3, 3, 12, 0):
+            self.assertEqual(self._bind("monolith", self.b).status_code, 200)
+            self.assertIsNone(self._item("monolith")["cooling_until"])
+        self.assertFalse(BitPurchase.objects.filter(user=self.user).exists())
+
+    def test_bad_bind_requests_are_refused(self):
+        other = User.objects.create_user(username="other", email="other@example.com", password="s3cure-pass-123")
+        theirs = Category.objects.create(user=other, code="X", name="X")
+        for body in (
+            {"bind": "nope", "category": self.a.id},
+            {"bind": "monolith", "category": theirs.id},
+            {"bind": "monolith", "category": "x"},
+            {"bind": "monolith", "category": True},
+            {"bind": 5, "category": self.a.id},
+            {"unbind": ["monolith"]},
+            {},
+        ):
+            self.assertEqual(self.client.post("/api/bits/blessing/", body, format="json").status_code, 400, body)
+
+    def test_a_done_or_deleted_category_lets_its_blessing_go(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("monolith", self.a)
+            self._bind("metronome", self.b)
+            self.client.patch(f"/api/categories/{self.a.id}/", {"completed_at": "2026-03-02T03:00:00Z"}, format="json")
+            Category.objects.filter(pk=self.a.pk).update(completed_at=timezone.now())
+            self.assertEqual(self.client.delete(f"/api/categories/{self.b.id}/").status_code, 204)
+            shop = self._shop()
+            self.assertEqual(shop["blessings"]["bound"], 0)
+            self.assertIsNone(self._item("monolith")["category"])
+            # No rest is owed for it: it can be bound again at once.
+            self.assertIsNone(self._item("monolith")["cooling_until"])
+            self.assertEqual(self._bind("monolith", self.c).status_code, 200)
+            self.assertEqual(self._bind("metronome", self.a).status_code, 400)  # DONE
+            self.assertEqual(UserProfile.objects.get(user=self.user).blessing_bindings, {"monolith": self.c.id})
+
+    def test_a_log_remembers_the_timer_and_an_edit_cannot_change_it(self):
+        with self._at(2026, 3, 2, 12):
+            log = self._log(30, self.a, timer=True)
+            self.assertTrue(log["via_timer"])
+            self.assertFalse(self._log(30, self.a)["via_timer"])
+            res = self.client.patch(f"/api/logs/{log['id']}/", {"via_timer": False, "duration_minutes": 25}, format="json")
+            self.assertEqual(res.status_code, 200)
+            self.assertTrue(StudyLog.objects.get(pk=log["id"]).via_timer)
+
+    def test_a_blessing_only_works_on_its_own_category(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("monolith", self.a)
+            self.assertEqual(self._log(90, self.b)["blessing_bits"], 0)
+            log = self._log(90, self.a)
+            self.assertEqual((log["blessing"], log["blessing_bits"]), ("monolith", 18))
+            self.assertEqual(self._log(90)["blessing"], "")
+
+    def test_monolith(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("monolith", self.a)
+            self.assertEqual(self._log(60, self.a)["blessing_bits"], 0)
+            self.assertEqual(self._log(90, self.a)["blessing_bits"], 18)  # 12% of 150
+            self.assertEqual(self._log(180, self.a)["blessing_bits"], 54)  # 18% of 300
+
+    def test_metronome(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("metronome", self.a)
+            self.assertEqual(self._log(14, self.a)["blessing_bits"], 0)
+            self.assertEqual(self._log(41, self.a)["blessing_bits"], 0)
+            # 22 min: rounds up to 25 (36 -> 41 BITS) and +15% (6).
+            self.assertEqual(self._log(22, self.a)["blessing_bits"], 11)
+            self.assertEqual(self._log(20, self.a)["blessing_bits"], 5)
+            self.assertEqual(self._log(40, self.a)["blessing_bits"], 10)
+            self.assertEqual(self._log(20, self.a)["blessing_bits"], 0)  # a fourth
+        with self._at(2026, 3, 3, 12):
+            self.assertEqual(self._log(20, self.a)["blessing_bits"], 5)
+
+    def test_target_lock(self):
+        with self._at(2026, 3, 2, 12):  # a Monday; AA's target is 2 hours
+            self._bind("target_lock", self.a)
+            self.assertEqual(self._log(60, self.a)["blessing_bits"], 0)
+            self.assertEqual(self._log(30, self.b)["blessing_bits"], 0)
+            self.assertEqual(self._log(70, self.a)["blessing_bits"], 250)
+            self.assertEqual(self._log(60, self.a)["blessing_bits"], 0)
+        with self._at(2026, 3, 8, 12):  # same week (Sunday)
+            self.assertEqual(self._log(180, self.a)["blessing_bits"], 0)
+        with self._at(2026, 3, 9, 12):  # next week
+            self.assertEqual(self._log(120, self.a)["blessing_bits"], 250)
+
+    def test_chrono_sync_pays_on_timer_logs(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("chrono_sync", self.a)
+            self.assertEqual(self._log(60, self.a)["blessing_bits"], 0)
+            self.assertEqual(self._log(60, self.a, timer=True)["blessing_bits"], 10)
+
+    def test_first_light(self):
+        with self._at(2026, 3, 2, 7):
+            self._bind("first_light", self.a)
+            self.assertEqual(self._log(30, self.a)["blessing_bits"], 10)
+            self.assertEqual(self._log(30, self.a)["blessing_bits"], 0)
+        with self._at(2026, 3, 3, 7):
+            self._log(30, self.b)
+            self.assertEqual(self._log(30, self.a)["blessing_bits"], 0)
+        with self._at(2026, 3, 4, 7):
+            self.assertEqual(self._log(29, self.a)["blessing_bits"], 0)
+
+    def test_resonance(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("resonance", self.a)
+            self.assertEqual(self._log(60, self.a)["blessing_bits"], 0)
+            self.assertEqual(self._buy("warm_up").status_code, 201)
+            log = self._log(60, self.a)
+            self.assertEqual(log["bonus_bits"], 100)
+            self.assertEqual(log["blessing_bits"], 20)
+
+    def test_homecoming(self):
+        with self._at(2026, 3, 1, 12):
+            self._log(30, self.a)
+        with self._at(2026, 3, 2, 12):
+            self._bind("homecoming", self.a)
+        with self._at(2026, 3, 4, 12):  # only 2 days away
+            self.assertEqual(self._log(30, self.a)["blessing_bits"], 0)
+        with self._at(2026, 3, 8, 12):  # 3 idle days
+            self.assertEqual(self._log(29, self.a)["blessing_bits"], 0)
+            self.assertEqual(self._log(30, self.a)["blessing_bits"], 0)  # not the first back today
+        with self._at(2026, 3, 12, 12):
+            self.assertEqual(self._log(60, self.a)["blessing_bits"], 30)
+
+    def test_vanguard_hits_harder_and_draws_no_counter(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("vanguard", self.a)
+        self._raid("golem", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            hit = self._log(60, self.a)
+            self.assertEqual(hit["blessing_bits"], 0)
+            self.assertEqual(hit["challenge_hit"]["damage"], 75)
+            self.assertEqual(hit["challenge_hit"]["counter"], 0)
+            self.assertTrue(hit["challenge_hit"]["vanguard"])
+            other = self._log(60, self.b)["challenge_hit"]
+            self.assertEqual(other["damage"], 60)
+            self.assertGreater(other["counter"], 0)
+            self.assertEqual(self._shop()["active_challenge"]["struck"], other["counter"])
+
+    def test_chrono_sync_lands_raid_crits_from_an_hour(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("chrono_sync", self.a)
+        self._raid("golem", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(60, self.a)["challenge_hit"]["hit"], "hit")
+            crit = self._log(60, self.a, timer=True)["challenge_hit"]
+            self.assertEqual((crit["hit"], crit["damage"]), ("crit", 90))
+            self.assertEqual(self._log(60, self.b, timer=True)["challenge_hit"]["hit"], "hit")
+
+    def test_rebinding_never_rewrites_a_past_log(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("monolith", self.a)
+            log = self._log(90, self.a)
+            self._unbind("monolith")
+            self.client.patch(f"/api/logs/{log['id']}/", {"duration_minutes": 180}, format="json")
+            # Re-worked under the blessing it was committed with.
+            self.assertEqual(StudyLog.objects.get(pk=log["id"]).blessing_bits, 54)
+
+    def test_a_bits_reset_and_a_clear_take_the_bindings_off(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("monolith", self.a)
+            self._log(90, self.a)
+            self.client.post("/api/bits/reset/", {}, format="json")
+            self.assertEqual(self._shop()["blessings"]["bound"], 0)
+            self.assertEqual(self._shop()["bits"]["balance"], 100_000 + 150)
+
+    def test_bindings_ride_in_the_backup(self):
+        with self._at(2026, 3, 2, 12):
+            self._bind("monolith", self.a)
+            self._bind("metronome", self.b)
+            self._unbind("metronome")
+            economy = self.client.get("/api/logs/export-economy/").data
+            self.assertEqual(economy["blessings"]["bindings"], {"monolith": "AA"})
+            self.assertIn("metronome", economy["blessings"]["cooldowns"])
+            for gone in ("trades", "bank", "starlight"):
+                self.assertNotIn(gone, economy)
+            UserProfile.objects.filter(user=self.user).update(blessing_bindings={}, blessing_cooldowns={})
+            res = self.client.post(
+                "/api/logs/import-backup/",
+                {"categories": [{"code": "AA", "name": "A"}], "logs": [], "economy": economy},
+                format="json",
+            )
+            self.assertEqual(res.status_code, 201, res.data)
+            profile = UserProfile.objects.get(user=self.user)
+            self.assertEqual(profile.blessing_bindings, {"monolith": self.a.id})
+            self.assertIn("metronome", profile.blessing_cooldowns)
+
+    # ------------------------------------------------------------------
+    # Phase 3: the new BOSS RAIDs
+    # ------------------------------------------------------------------
+
+    def test_the_catalog_doubled(self):
+        regular = [k for k, s in RAIDS.items() if not s.get("event") and not s.get("inverted_of")]
+        self.assertEqual(len(regular), 12)
+        self.assertEqual(len(INVERTED_RAIDS), 12)
+        regular = [k for k, s in RIVALS.items() if not s.get("event") and not s.get("inverted_of")]
+        self.assertEqual(len(regular), 12)
+        self.assertEqual(len(INVERTED_RIVALS), 12)
+        for key in ("chronos", "prism", "swarm", "eclipse", "leviathan", "obelisk"):
+            spec, inverted = RAIDS[key], RAIDS[f"{key}_inverted"]
+            self.assertTrue(spec["attack"]["dmg"] >= 10 and spec["attack"]["every"] == 6)
+            self.assertEqual(inverted["attack"]["every"], 4)
+            self.assertGreater(inverted["first_bonus"], 0)
+            self.assertEqual(inverted["inverted_of"], key)
+
+    def test_every_new_challenger_can_be_bought_once_beaten(self):
+        new_raids = ("chronos", "prism", "swarm", "eclipse", "leviathan", "obelisk")
+        new_rivals = ("sora", "hana", "ren", "leo", "yuki", "zen")
+        with self._at(2026, 3, 2, 12):
+            for key in new_raids + new_rivals:
+                kind = "raid" if key in new_raids else "rival"
+                item = f"{kind}_{key}_inverted"
+                self.assertEqual(self._buy(item).status_code, 400, item)  # still sealed
+                self.assertEqual(self._buy(f"{kind}_{key}").status_code, 201, key)
+                self.client.post("/api/bits/challenge/forfeit/", {}, format="json")
+                self._beat(f"{kind}_{key}", "down" if kind == "raid" else "won")
+                res = self._buy(item)
+                self.assertEqual(res.status_code, 201, (item, res.data))
+                self.assertGreater(res.data["active_challenge"]["first_bonus"], 0)
+                self.client.post("/api/bits/challenge/forfeit/", {}, format="json")
+
+    def test_chronos(self):
+        self._raid("chronos", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(60, timer=True)["challenge_hit"]["damage"], 90)
+            self.assertEqual(self._log(60)["challenge_hit"]["damage"], 30)
+            self.assertEqual(self._hp(), 1000 - 120)
+
+    def test_chronos_inverted(self):
+        self._raid("chronos_inverted", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(60)["challenge_hit"]["hit"], "miss")
+            self.assertEqual(self._log(60, timer=True)["challenge_hit"]["damage"], 60)
+
+    def test_prism(self):
+        self._raid("prism", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(40, self.a)["challenge_hit"]["damage"], 30)
+            self.assertEqual(self._log(40, self.b)["challenge_hit"]["damage"], 56)
+            self.assertEqual(self._log(40, self.a)["challenge_hit"]["damage"], 30)
+            self.assertEqual(self._log(40, self.c)["challenge_hit"]["damage"], 56)
+        with self._at(2026, 3, 3, 9):  # a new day: B leads now
+            self.assertEqual(self._log(40, self.b)["challenge_hit"]["damage"], 30)
+
+    def test_prism_inverted(self):
+        self._raid("prism_inverted", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(40, self.a)["challenge_hit"]["damage"], 40)
+            self.assertEqual(self._log(40, self.a)["challenge_hit"]["hit"], "miss")
+            self.assertEqual(self._log(40, self.b)["challenge_hit"]["damage"], 40)
+        with self._at(2026, 3, 3, 9):
+            self.assertEqual(self._log(40, self.a)["challenge_hit"]["damage"], 40)
+
+    def test_swarm(self):
+        self._raid("swarm", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(40)["challenge_hit"]["damage"], 60)
+            self.assertEqual(self._log(60)["challenge_hit"]["damage"], 45)
+
+    def test_swarm_inverted(self):
+        self._raid("swarm_inverted", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(60)["challenge_hit"]["damage"], 30)
+            for _ in range(4):
+                self._log(40)
+            self.assertEqual(self._hp(), 2800 - 190)
+        with self._at(2026, 3, 3, 13):  # a thin day: two logs
+            self._log(40)
+            self._log(40)
+            self.assertEqual(self._hp(), 2800 - 270)
+        with self._at(2026, 3, 4, 0, 30):
+            self.assertEqual(self._hp(), 2800 - 90)
+        with self._at(2026, 3, 4, 13):  # three logs: no heal
+            for _ in range(3):
+                self._log(30)
+        with self._at(2026, 3, 5, 0, 30):
+            self.assertEqual(self._hp(), 2800 - 180)
+
+    def test_eclipse(self):
+        self._raid("eclipse", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(40)["challenge_hit"]["damage"], 20)
+        with self._at(2026, 3, 2, 21, 30):
+            self.assertEqual(self._log(40)["challenge_hit"]["damage"], 60)
+        with self._at(2026, 3, 3, 0, 30):
+            self.assertEqual(self._log(40)["challenge_hit"]["damage"], 60)
+        with self._at(2026, 3, 3, 6):
+            self.assertEqual(self._log(40)["challenge_hit"]["damage"], 60)
+        with self._at(2026, 3, 3, 9):
+            self.assertEqual(self._log(40)["challenge_hit"]["damage"], 20)
+
+    def test_eclipse_inverted(self):
+        self._raid("eclipse_inverted", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(40)["challenge_hit"]["hit"], "miss")
+        with self._at(2026, 3, 2, 22):
+            self.assertEqual(self._log(40)["challenge_hit"]["damage"], 40)
+
+    def test_leviathan(self):
+        self._raid("leviathan", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(
+                [self._log(40)["challenge_hit"]["damage"] for _ in range(4)], [30, 40, 56, 56]
+            )
+        with self._at(2026, 3, 3, 9):
+            self.assertEqual(self._log(40)["challenge_hit"]["damage"], 30)
+
+    def test_leviathan_inverted(self):
+        self._raid("leviathan_inverted", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            first = self._log(40)["challenge_hit"]
+            self.assertEqual((first["hit"], first["damage"], first["counter"]), ("guard", 0, 0))
+            self.assertEqual([self._log(40)["challenge_hit"]["damage"] for _ in range(2)], [40, 60])
+
+    def test_obelisk(self):
+        self._raid("obelisk", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            hit = self._log(120)["challenge_hit"]
+            self.assertEqual((hit["hit"], hit["damage"]), ("hit", 120))  # no crit
+            shatter = self._log(60)["challenge_hit"]
+            self.assertEqual((shatter["damage"], shatter["shatter"]), (150, 90))
+            self.assertEqual(self._log(60)["challenge_hit"]["damage"], 60)  # once a day
+        with self._at(2026, 3, 3, 13):
+            self.assertEqual(self._log(180)["challenge_hit"]["damage"], 270)
+
+    def test_obelisk_inverted(self):
+        self._raid("obelisk_inverted", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            self.assertEqual(self._log(240)["challenge_hit"]["damage"], 300)  # 180 + 120
+            self.assertEqual(self._hp(), 5700)
+        with self._at(2026, 3, 3, 13):  # short of 4 hours
+            self._log(120)
+            self._log(60)
+            self.assertEqual(self._hp(), 5520)
+        with self._at(2026, 3, 4, 0, 30):  # the day is undone
+            self.assertEqual(self._hp(), 5700)
+        with self._at(2026, 3, 4, 13):
+            self._log(120)
+            self._log(120)
+        with self._at(2026, 3, 5, 0, 30):
+            self.assertEqual(self._hp(), 5700 - 360)
+
+    def test_an_edited_log_keeps_its_trait_multiplier(self):
+        self._raid("chronos", 2026, 3, 2, 12)
+        with self._at(2026, 3, 2, 13):
+            log = self._log(60, timer=True)
+            self.client.patch(f"/api/logs/{log['id']}/", {"duration_minutes": 40}, format="json")
+            self.assertEqual(self._hp(), 1000 - 60)
+            self.client.patch(f"/api/logs/{log['id']}/", {"duration_minutes": 200}, format="json")
+            self.assertEqual(self._hp(), 1000 - 90)
+
+    # ------------------------------------------------------------------
+    # Phase 3: the new RIVALs
+    # ------------------------------------------------------------------
+
+    def _rival(self, key, *at):
+        if key.endswith("_inverted"):
+            self._beat("rival_" + key[: -len("_inverted")], "won")
+        with self._at(*at):
+            res = self._buy("rival_" + key)
+            self.assertEqual(res.status_code, 201, res.data)
+
+    def _mine(self):
+        return self._shop()["active_challenge"]["mine"]
+
+    def test_the_new_rivals_keep_their_schedules(self):
+        monday, saturday = date(2026, 3, 2), date(2026, 3, 7)
+        minutes = lambda key, day: sum(n for _, n, _ in rival_day(key, day))  # noqa: E731
+        self.assertEqual(minutes("hana", saturday), 0)
+        self.assertGreaterEqual(minutes("hana", monday), 240)
+        self.assertEqual(len(rival_day("ren", monday)), 1)
+        self.assertGreaterEqual(rival_day("ren", monday)[0][0], 1200)
+        heavy = [minutes("leo", monday + timedelta(days=i)) for i in range(4)]
+        self.assertEqual(heavy[0], heavy[0])
+        self.assertTrue(heavy[0] > 300 > heavy[1] or heavy[1] > 300 > heavy[0], heavy)
+        self.assertTrue(all(9 * 60 - 30 <= s and s + n <= 18 * 60 + 30 for s, n, _ in rival_day("yuki", monday)))
+        zen = rival_day("zen", monday)
+        self.assertTrue(zen[0][0] < 360 and zen[-1][0] >= 1020)
+        self.assertTrue(all(12 * 60 - 30 <= s for s, _, _ in rival_day("sora", monday)))
+
+    def test_sora_inverted_counts_afternoon_sessions(self):
+        self._rival("sora_inverted", 2026, 3, 2, 9)
+        with self._at(2026, 3, 2, 11):
+            self._log(60)  # began 10:00
+        with self._at(2026, 3, 2, 14):
+            self._log(60)  # began 13:00
+            self.assertEqual(self._mine(), 60)
+
+    def test_hana_inverted_ignores_the_weekend(self):
+        self._rival("hana_inverted", 2026, 3, 6, 9)  # a Friday
+        with self._at(2026, 3, 6, 14):
+            self._log(60)
+        with self._at(2026, 3, 7, 14):
+            self._log(90)
+            self.assertEqual(self._mine(), 60)
+
+    def test_ren_inverted_counts_only_long_logs(self):
+        self._rival("ren_inverted", 2026, 3, 2, 9)
+        with self._at(2026, 3, 2, 14):
+            self._log(89)
+            self._log(90)
+            self.assertEqual(self._mine(), 90)
+
+    def test_leo_inverted_needs_two_categories_a_round(self):
+        self._rival("leo_inverted", 2026, 3, 2, 9)
+        with self._at(2026, 3, 2, 14):
+            self._log(60, self.a)
+            self._log(60, self.a)
+            self.assertEqual(self._mine(), 0)
+            self._log(30, self.b)
+            self.assertEqual(self._mine(), 150)
+        with self._at(2026, 3, 3, 14):  # a new round, one category
+            self._log(60, self.a)
+            self.assertEqual(self._mine(), 150)
+
+    def test_yuki_inverted_counts_only_timer_logs(self):
+        self._rival("yuki_inverted", 2026, 3, 2, 9)
+        with self._at(2026, 3, 2, 14):
+            self._log(60)
+            self._log(45, timer=True)
+            self.assertEqual(self._mine(), 45)
+
+    def test_zen_inverted_needs_both_halves_of_the_day(self):
+        self._rival("zen_inverted", 2026, 3, 2, 6)
+        with self._at(2026, 3, 2, 9):
+            self._log(60)  # began 08:00
+            self.assertEqual(self._mine(), 0)
+        with self._at(2026, 3, 2, 15):
+            self._log(60)  # began 14:00
+            self.assertEqual(self._mine(), 120)
+
+    def test_a_regular_new_rival_counts_everything(self):
+        self._rival("zen", 2026, 3, 2, 6)
+        with self._at(2026, 3, 2, 9):
+            self._log(60)
+            self.assertEqual(self._mine(), 60)
+            duel = self._shop()["active_challenge"]
+            self.assertTrue(duel["plan"])
+            self.assertTrue(duel["life"])
+
+
+class LegacyRefundAndNewBuffTests(APITestCase):
+    """The retired charm / blessing purchases come back as BITS (migration 0042,
+    and never again from an old backup), and the five new shop buffs pay by
+    their rules: SOLAR FLARE, TWILIGHT, PULSE ENGINE, ONE-SHOT CONTRACT and
+    COIN FLIP."""
+
+    NEW = ("solar_flare", "twilight", "pulse_engine", "one_shot_contract", "coin_flip")
+
+    def setUp(self):
+        for name, value in (("active_on", None), ("is_active", False)):
+            patcher = mock.patch(f"tracker.festivals.{name}", return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.tokyo = ZoneInfo("Asia/Tokyo")
+        self.user = User.objects.create_user(
+            username="newbuffs", email="newbuffs@example.com", password="s3cure-pass-123"
+        )
+        self.client.force_authenticate(user=self.user)
+        UserProfile.objects.update_or_create(user=self.user, defaults={"timezone": "Asia/Tokyo"})
+        # 100 hours: 10,000 BITS to shop with.
+        StudyLog.objects.create(user=self.user, duration_minutes=60 * 100, date=date(2026, 1, 1))
+
+    def _at(self, *args):
+        return mock.patch("django.utils.timezone.now", return_value=datetime(*args, tzinfo=self.tokyo))
+
+    def _shop(self):
+        return self.client.get("/api/bits/").data
+
+    def _offer(self, item_id):
+        return next(b for b in self._shop()["buffs"] if b["item_id"] == item_id)
 
     def _buy(self, item_id):
-        return self._post("buy", {"item_id": item_id})
+        return self.client.post("/api/bits/buy/", {"item_id": item_id}, format="json")
 
-    def _charm(self, shop, charm):
-        return next(c for c in shop["starlight"]["charms"]["charms"] if c["id"] == charm)
+    def _log(self, minutes):
+        res = self.client.post("/api/logs/", {"duration_minutes": minutes, "topic": ""}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data["bonus_bits"]
 
-    # ---- charms
-    def test_charms_start_locked_and_unlock_once(self):
-        BitPurchase.objects.filter(user=self.user, item_id__startswith=charms.UNLOCK_PREFIX).delete()
-        StudyLog.objects.filter(user=self.user).update(duration_minutes=60 * 600)
+    def _balance(self):
+        return self._shop()["bits"]["balance"]
+
+    def _active(self):
+        return self._shop()["active_buff"]
+
+    # ---- Part 1: the legacy refund
+    def test_the_migration_refunds_every_legacy_prefix_for_every_user(self):
+        refund = import_module("tracker.migrations.0042_refund_legacy_charms_blessings")
+        other = User.objects.create_user(username="other", email="o@example.com", password="s3cure-pass-123")
+        for owner in (self.user, other):
+            for item_id in ("charm:nova", "unlock:charm:astra", "blessing:steady", "unlock:blessing:ember"):
+                BitPurchase.objects.create(user=owner, item_id=item_id, price=250)
         with self._at(2026, 3, 2, 12):
-            shop = self._shop()
-            self.assertFalse(any(c["unlocked"] for c in shop["starlight"]["charms"]["charms"]))
-            res = self._post("charm", {"wear": "astra"})
-            self.assertEqual(res.status_code, 400)
-            self.assertIn("Unlock ASTRA first", res.data["detail"])
-            before = shop["bits"]["balance"]
-            self.assertEqual(self._post("charm", {"unlock": "astra"}).status_code, 200)
-            self.assertEqual(self._post("charm", {"unlock": "astra"}).status_code, 400)  # once
-            res = self._post("charm", {"unlock": "orion"})  # 1,000 hours
-            self.assertEqual(res.status_code, 400)
-            self.assertIn("1,000 hours", res.data["detail"])
-            shop = self._shop()
-            self.assertEqual(shop["bits"]["balance"], before - 3_000)
-            self.assertIsNone(shop["starlight"]["charms"]["worn"])  # unlocking doesn't put it on
-            self.assertEqual(self._post("charm", {"wear": "astra"}).status_code, 200)
-            self.assertEqual(self._shop()["bits"]["balance"], before - 3_150)
+            # Everything else bought stays spent.
+            self.assertEqual(self._buy("warm_up").status_code, 201)
+            self.assertEqual(self._balance(), 10_000 - 1000 - 400)
+            refund.refund_legacy_purchases(django_apps, None)
+            self.assertEqual(self._balance(), 10_000 - 400)
+        self.assertFalse(BitPurchase.objects.filter(user=other).exists())
+        self.assertEqual(
+            list(BitPurchase.objects.filter(user=self.user).values_list("item_id", flat=True)),
+            ["warm_up"],
+        )
 
-    def test_nothing_is_worn_at_the_start_and_wear_pays_each_time(self):
-        with self._at(2026, 3, 2, 12):
-            star = self._shop()["starlight"]
-            # ASTRA's gauge is shown, but nothing is worn: no insurance, no wishes.
-            self.assertEqual((star["charm"], star["worn"], star["attuned"], star["stars"]), ("astra", False, False, 1))
-            self.assertIsNone(star["charms"]["worn"])
-            res = self._post("starlight", {"use": "reroll"})
-            self.assertEqual(res.status_code, 400)
-            self.assertIn("Wear a charm", res.data["detail"])
-            before = self._shop()["bits"]["balance"]
-            self.assertEqual(self._post("charm", {"wear": "astra"}).status_code, 200)
-            self.assertEqual(self._shop()["bits"]["balance"], before - 150)
-            self.assertEqual(self._post("charm", {"wear": "astra"}).status_code, 200)  # on already: free
-            self.assertEqual(self._shop()["bits"]["balance"], before - 150)
-            self.assertFalse(self._shop()["starlight"]["attuned"])  # 24 hours to settle in
-            self._log(30)
-        with self._at(2026, 3, 3, 13):
-            star = self._shop()["starlight"]
-            self.assertEqual((star["worn"], star["attuned"], star["stars"]), (True, True, 2))
-            self.assertEqual(self._post("charm", {"wear": None}).status_code, 200)
-            star = self._shop()["starlight"]
-            self.assertEqual((star["worn"], star["guard_on"]), (False, False))
-            res = self._post("charm", {"wear": "astra"})
-            self.assertEqual(res.status_code, 400)  # resting a day
-            self.assertIn("resting", res.data["detail"])
-            self._log(30)  # not worn: still counted from the logs
-        with self._at(2026, 3, 4, 14):
-            self.assertEqual(self._shop()["starlight"]["stars"], 3)
-            self.assertEqual(self._post("charm", {"wear": "astra"}).status_code, 200)
-            self.assertEqual(self._shop()["bits"]["balance"], before - 300 + 50 + 50)
-
-    def test_wearing_nova_pays_and_it_lights_two_on_a_long_day(self):
-        with self._at(2026, 3, 2, 9):
-            before = self._shop()["bits"]["balance"]
-            self.assertEqual(self._post("charm", {"wear": "nova"}).status_code, 200)
-            self.assertEqual(self._shop()["bits"]["balance"], before - 900)
-            self._log(120)
-            self.assertEqual(self._shop()["starlight"]["stars"], 2)  # 1/1's long day; today is under 3 hours
-            self._log(90)
-            shop = self._shop()
-            self.assertEqual((shop["starlight"]["charm"], shop["starlight"]["stars"], shop["starlight"]["max"]), ("nova", 4, 12))
-            self.assertEqual(self._charm(shop, "astra")["stars"], 2)  # ASTRA counts the same day its own way
-
-    def test_a_charm_needs_its_hours(self):
-        BitPurchase.objects.filter(user=self.user, item_id__startswith=charms.UNLOCK_PREFIX).delete()
-        StudyLog.objects.filter(user=self.user).update(duration_minutes=60 * 50)
-        with self._at(2026, 3, 2, 9):
-            res = self._post("charm", {"wear": "nebula"})
-            self.assertEqual(res.status_code, 400)
-            self.assertIn("300 hours", res.data["detail"])
-            self.assertEqual(self._post("charm", {"wear": "nope"}).status_code, 400)
-            self.assertEqual(self._post("charm", {"wear": 5}).status_code, 400)
-
-    def test_a_full_astra_raises_a_shield_against_the_boss(self):
-        with self._at(2026, 2, 9, 12):
-            self._post("charm", {"wear": "astra"})
-        for day in range(14):
-            with self._at(2026, 2, 10 + day, 12):
-                StudyLog.objects.create(user=self.user, duration_minutes=30, date=date(2026, 2, 10 + day))
-        with self._at(2026, 3, 2, 12):
-            self.assertTrue(self._shop()["starlight"]["shield_on"])
-            self._buy("raid_golem")
-        with self._at(2026, 3, 3, 13):
-            shop = self._shop()
-            self.assertEqual(shop["active_challenge"]["struck"], 0)
-            self.assertEqual(shop["starlight"]["stars"], 0)  # all 14 spent
-            self.assertIsNotNone(shop["defense"]["shield"])
-        with self._at(2026, 3, 4, 13):
-            self.assertEqual(self._shop()["active_challenge"]["struck"], 0)  # still inside 48h
-        with self._at(2026, 3, 4, 19):
-            self.assertEqual(self._shop()["active_challenge"]["struck"], 40)  # it held until 18:00
-
-    def test_a_charm_not_worn_raises_no_shield(self):
-        for day in range(14):
-            with self._at(2026, 2, 10 + day, 12):
-                StudyLog.objects.create(user=self.user, duration_minutes=30, date=date(2026, 2, 10 + day))
-        with self._at(2026, 3, 2, 12):
-            self._post("charm", {"wear": None})
-            self._buy("raid_golem")
-        with self._at(2026, 3, 3, 13):
-            shop = self._shop()
-            self.assertEqual(shop["active_challenge"]["struck"], 160)  # four attacks
-            self.assertEqual(shop["starlight"]["stars"], 14)
-
-    # ---- wishes (wishes.py): four for each charm
-    def _wearing(self, charm, days, minutes):
-        """Wears `charm` from 2/9, with `days` days of `minutes` logged before 3/2."""
-        with self._at(2026, 2, 9, 12):
-            self.assertEqual(self._post("charm", {"wear": charm}).status_code, 200)
-        for day in range(days):
-            with self._at(2026, 2, 10 + day, 12):
-                StudyLog.objects.create(user=self.user, duration_minutes=minutes, date=date(2026, 2, 10 + day))
-
-    def _wish(self, use):
-        return self._post("starlight", {"use": use})
-
-    def _no_duty(self):
-        patcher = mock.patch("tracker.wishes.duty_weekday", return_value=-1)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-
-    def test_each_charm_grants_its_own_wishes(self):
-        self._no_duty()
-        self._wearing("astra", 14, 30)
-        with self._at(2026, 3, 2, 12):
-            wishes = self._shop()["starlight"]["wishes"]
-            self.assertEqual([w["id"] for w in wishes["list"]], ["reroll", "omen", "starchart", "hush"])
-            self.assertEqual(self._wish("veil").status_code, 400)  # NEBULA's
-            self.assertEqual(self._wish("nope").status_code, 400)
-            BitPurchase.objects.create(user=self.user, item_id="charm:nova", price=0)
-            self._post("charm", {"wear": "nova"})
-            wishes = self._shop()["starlight"]["wishes"]
-            self.assertEqual([w["id"] for w in wishes["list"]], ["supernova", "blaze", "wildfire", "scatter"])
-            self.assertEqual(self._wish("reroll").status_code, 400)  # ASTRA's
-            self._post("charm", {"wear": None})
-            self.assertEqual(self._wish("supernova").status_code, 400)  # nothing worn
-
-    def test_a_charm_keeps_a_hidden_duty_day(self):
-        self._wearing("astra", 14, 30)
-        with self._at(2026, 3, 2, 12):  # a Monday
-            with mock.patch("tracker.wishes.duty_weekday", return_value=0):
-                uses = self._shop()["starlight"]["uses"]
-                self.assertEqual((uses["reroll"], uses["hush"], uses["festival"]), (1, 3, 4))
-                self.assertEqual(self._wish("reroll").status_code, 200)
-                self.assertEqual(self._shop()["starlight"]["stars"], 13)
-            with mock.patch("tracker.wishes.duty_weekday", return_value=3):
-                self.assertEqual(self._shop()["starlight"]["uses"]["reroll"], 2)
-
-    def test_quiet_sky_stops_the_next_attack(self):
-        self._no_duty()
-        self._wearing("astra", 14, 30)
-        with self._at(2026, 3, 2, 12):
-            self.assertEqual(self._wish("hush").status_code, 400)  # no boss yet
-            self._buy("raid_golem")
-            self.assertEqual(self._wish("hush").status_code, 200)
-            self.assertEqual(self._wish("hush").status_code, 400)  # one waiting
-            self.assertEqual(self._shop()["starlight"]["wishes"]["running"]["hush"], 1)
-        with self._at(2026, 3, 2, 19):
-            shop = self._shop()
-            self.assertEqual(shop["active_challenge"]["struck"], 0)
-            self.assertEqual(shop["defense"]["events"][0]["kind"], "hushed")
-            self.assertEqual(shop["starlight"]["stars"], 10)  # no SHIELD: the sky was quiet
-        with self._at(2026, 3, 3, 1):
-            self.assertEqual(self._shop()["active_challenge"]["struck"], 40)  # 10 stars: no SHIELD
-
-    def test_veil_stops_counters_and_may_swell(self):
-        self._no_duty()
-        self._wearing("nebula", 14, 30)
-        with self._at(2026, 3, 2, 12):
-            self._buy("raid_titan")
-            with mock.patch("tracker.wishes._swells", return_value=False):
-                self.assertEqual(self._wish("veil").status_code, 200)
-        with self._at(2026, 3, 2, 13):
-            self.assertEqual(self._log(30)["challenge_hit"]["counter"], 0)
-            self.assertEqual(self._log(30)["challenge_hit"]["counter"], 0)
-            self.assertEqual(self._log(30)["challenge_hit"]["counter"], 42)
-        with self._at(2026, 3, 2, 14):
-            with mock.patch("tracker.wishes._swells", return_value=True):
-                self.assertTrue(self._wish("veil").data)
-            self.assertEqual(self._shop()["starlight"]["wishes"]["running"]["veil"], 3)
-
-    def test_nova_hits_harder_and_blaze_cuts_both_ways(self):
-        self._no_duty()
-        self._wearing("nova", 6, 180)
-        with self._at(2026, 3, 2, 12):
-            self._buy("raid_titan")
-            # First, or the first counter raises NOVA's SHIELD with 10 of its 12 stars.
-            self.assertEqual(self._wish("supernova").status_code, 200)
-            self.assertEqual(self._wish("supernova").status_code, 400)  # one waiting
-            hit = self._log(30)["challenge_hit"]
-            self.assertEqual((hit["damage"], hit["wishes"]), (60, ["supernova"]))
-            self.assertEqual(self._log(30)["challenge_hit"]["damage"], 30)  # spent
-            self.assertEqual(self._wish("blaze").status_code, 200)
-            hit = self._log(30)["challenge_hit"]
-            self.assertEqual((hit["damage"], hit["counter"]), (45, 84))
-        with self._at(2026, 3, 3, 1):
-            hit = self._log(30)["challenge_hit"]  # past 12h
-            self.assertEqual((hit["damage"], hit["counter"]), (30, 42))
-
-    def test_wildfire_flares_on_some_hits(self):
-        self._no_duty()
-        self._wearing("nova", 6, 180)
-        with self._at(2026, 3, 2, 12):
-            self._buy("raid_titan")
-            self.assertEqual(self._wish("wildfire").status_code, 200)
-            damage = {self._log(30)["challenge_hit"]["damage"] for _ in range(12)}
-            self.assertEqual(damage, {30, 60})
-
-    def test_scatter_redeals_only_the_daily_shelves(self):
-        self._no_duty()
-        self._wearing("nova", 6, 180)
-        with self._at(2026, 3, 2, 12):
-            before = {(g["tier"], g["every_days"]): g["items"] for g in self.client.get("/api/room/").data["weekly"]["groups"]}
-            self.assertEqual(self._wish("scatter").status_code, 200)
-            after = {(g["tier"], g["every_days"]): g["items"] for g in self.client.get("/api/room/").data["weekly"]["groups"]}
-            for key in before:
-                if key[1] == 7:
-                    self.assertEqual(before[key], after[key])
-            self.assertNotEqual([before[k] for k in before if k[1] <= 2], [after[k] for k in after if k[1] <= 2])
-
-    def test_starchart_shows_next_weeks_big_pieces(self):
-        self._no_duty()
-        self._wearing("astra", 14, 30)
-        with self._at(2026, 3, 2, 12):
-            self.assertIsNone(self._shop()["starlight"]["wishes"]["running"]["starchart"])
-            self.assertEqual(self._wish("starchart").status_code, 200)
-            self.assertEqual(self._wish("starchart").status_code, 400)
-            chart = self._shop()["starlight"]["wishes"]["running"]["starchart"]
-            self.assertEqual(len(chart["items"]), 3)
-        with self._at(2026, 3, 10, 12):
-            room = self.client.get("/api/room/").data["weekly"]
-            shown = [i for g in room["groups"] if g["every_days"] == 7 for i in g["items"]]
-            self.assertEqual(sorted(shown), sorted(chart["items"]))
-            self.assertIsNone(self._shop()["starlight"]["wishes"]["running"]["starchart"])
-
-    def test_mist_omen_says_only_whether_it_is_rare(self):
-        self._no_duty()
-        self._wearing("nebula", 14, 30)
-        with self._at(2026, 3, 2, 12):
-            with mock.patch("tracker.wishes._swells", return_value=False), mock.patch(
-                "tracker.economy.roll_crate", return_value="deep_dive"
-            ):
-                self.assertEqual(self._wish("mist").status_code, 200)
-            light = self._shop()["starlight"]
-            self.assertEqual((light["omen"], light["omen_hint"], light["omen_live"]), (None, "rare", True))
-            self.assertEqual(self._wish("mist").status_code, 400)  # already spoken
-
-    def test_drift_puts_loan_interest_to_sleep(self):
-        self._no_duty()
-        self._wearing("nebula", 14, 30)
-        with self._at(2026, 3, 2, 12):
-            self.assertEqual(self._post("bank", {"action": "borrow", "plan": "standard", "amount": 10000}).status_code, 200)
-            with mock.patch("tracker.wishes._swells", return_value=False):
-                self.assertEqual(self._wish("drift").status_code, 200)
-            self.assertEqual(self._wish("drift").status_code, 400)
-        with self._at(2026, 3, 4, 13):
-            self.assertEqual(self._shop()["bank"]["loans"][0]["owed"], 10000)
-        with self._at(2026, 3, 6, 13):
-            self.assertEqual(self._shop()["bank"]["loans"][0]["owed"], 10100)  # 3/5 and 3/6
-
-    def test_silver_rain_doubles_the_vaults_next_paying_day(self):
-        self._no_duty()
-        self._wearing("nebula", 14, 30)
-        with self._at(2026, 3, 2, 10):
-            self.assertEqual(self._post("bank", {"action": "deposit", "amount": 10000}).status_code, 200)
-            with mock.patch("tracker.wishes._swells", return_value=False):
-                self.assertEqual(self._wish("silver").status_code, 200)
-            self.assertEqual(self._wish("silver").status_code, 400)
-        with self._at(2026, 3, 3, 10):
-            self.assertEqual(self._shop()["bank"]["vault"]["balance"], 10000)  # no study on 3/2
-            self._log(60)
-        with self._at(2026, 3, 4, 10):
-            self.assertEqual(self._shop()["bank"]["vault"]["balance"], 10100)  # 50 doubled
-            self.assertEqual(self._wish("silver").status_code, 200)  # that one fell
-
-    def test_a_reset_takes_off_the_charm_and_its_wishes(self):
-        self._no_duty()
-        self._wearing("nova", 6, 180)
-        with self._at(2026, 3, 2, 12):
-            self._buy("raid_golem")
-            self.assertEqual(self._wish("blaze").status_code, 200)
-            self.assertEqual(self._wish("supernova").status_code, 200)
-            self.assertEqual(self.client.post("/api/bits/reset/", {"confirm": "RESET"}, format="json").status_code, 200)
-            shop = self._shop()
-            self.assertIsNone(shop["starlight"]["charms"]["worn"])
-            self.assertIsNone(self._charm(shop, "nova")["cooling_until"])  # the wear went with the reset
-            self.assertEqual(shop["starlight"]["wishes"]["list"], [])
-            self.assertEqual(UserProfile.objects.get(user=self.user).shields, [])
-            self.assertIsNone(shop["defense"]["shield"])
-            self.assertIsNone(shop["active_challenge"])
-
-    def test_running_wishes_come_back_with_a_backup(self):
-        from .backup import export_economy
-
-        self._no_duty()
-        self._wearing("nebula", 14, 30)
-        with self._at(2026, 3, 2, 12):
-            self._buy("raid_golem")
-            with mock.patch("tracker.wishes._swells", return_value=False):
-                self.assertEqual(self._wish("veil").status_code, 200)
-            saved = export_economy(self.user)
-            saved = json.loads(json.dumps(saved, default=str))
-            UserProfile.objects.filter(user=self.user).update(shields=[])
-            restore_economy(self.user, saved, {})
-            self.assertEqual(self._shop()["starlight"]["wishes"]["running"]["veil"], 2)
-            # A hand-edited file can't stack wishes or bring back old ones.
-            saved["starlight"]["shields"] = [
-                *[{"kind": "silver", "from": "2026-03-02T11:00:00+09:00", "mult": 3}] * 30,
-                {"kind": "drift", "from": "2025-01-01T00:00:00+09:00", "until": "2025-01-04T00:00:00+09:00"},
-                {"kind": "veil", "from": "2026-03-02T11:00:00+09:00", "n": True},
-            ]
-            UserProfile.objects.filter(user=self.user).update(shields=[])
-            restore_economy(self.user, saved, {})
-            kinds = [w["kind"] for w in UserProfile.objects.get(user=self.user).shields]
-            self.assertEqual(sorted(kinds), ["silver", "veil"])
-            self.assertEqual(self._shop()["starlight"]["wishes"]["running"]["veil"], 1)
-
-    # ---- the newer charms and their wishes
-    def test_a_charm_not_worn_still_fills_all_the_way(self):
-        with self._at(2026, 2, 9, 12):
-            BitPurchase.objects.create(user=self.user, item_id="charm:nebula", price=0)
-        for day in range(12):
-            with self._at(2026, 2, 10 + day, 12):
-                StudyLog.objects.create(user=self.user, duration_minutes=30, date=date(2026, 2, 10 + day))
-        with self._at(2026, 2, 22, 13):
-            shop = self._shop()
-            self.assertEqual(self._charm(shop, "nebula")["stars"], 10)  # its whole gauge, never worn
-            self.assertEqual(self._charm(shop, "astra")["stars"], 13)  # and 1/1
-
-    def test_polaris_lights_on_two_subjects(self):
-        a = Category.objects.create(user=self.user, code="AA", name="A")
-        b = Category.objects.create(user=self.user, code="BB", name="B")
-        with self._at(2026, 3, 2, 12):
-            self._post("charm", {"wear": "polaris"})
-            StudyLog.objects.create(user=self.user, category=a, duration_minutes=30, date=date(2026, 3, 2))
-            StudyLog.objects.create(user=self.user, category=a, duration_minutes=30, date=date(2026, 3, 2))
-            self.assertEqual(self._charm(self._shop(), "polaris")["stars"], 0)
-            log = StudyLog.objects.create(user=self.user, category=b, duration_minutes=10, date=date(2026, 3, 2))
-            shop = self._shop()
-            self.assertEqual(self._charm(shop, "polaris")["stars"], 1)
-            self.assertIn("polaris", shop["starlight"]["lit_logs"][str(log.pk)])
-
-    def test_the_log_list_marks_which_charm_each_log_lit(self):
-        # Marked whether or not the charm is unlocked or worn.
-        BitPurchase.objects.filter(user=self.user, item_id__startswith=charms.UNLOCK_PREFIX).delete()
-        with self._at(2026, 3, 2, 12):
-            first = self._log(20)
-            second = self._log(20)
-            lit = self._shop()["starlight"]["lit_logs"]
-            self.assertEqual(lit[str(first["id"])], ["astra"])
-            self.assertEqual(lit[str(second["id"])], ["nebula"])  # 40 minutes: past NEBULA's 30
-            # Told on the commit too, but only a charm worn before is announced.
-            self.assertEqual([(s["charm"], s["held"]) for s in second["star_lit"]], [("nebula", False)])
-            self.assertEqual(self._post("charm", {"unlock": "nebula"}).status_code, 200)
-            self.assertEqual(self._post("charm", {"wear": "nebula"}).status_code, 200)
-        with self._at(2026, 3, 3, 12):
-            self._log(20)
-            lit = [(s["charm"], s["held"]) for s in self._log(20)["star_lit"]]
-            self.assertEqual(lit, [("nebula", True)])
-
-    def test_nova_has_no_guard_and_aurora_no_shield(self):
-        self._wearing("nova", 6, 180)
-        with self._at(2026, 3, 2, 12):
-            light = self._shop()["starlight"]
-            self.assertEqual((light["stars"], light["has_guard"], light["guard_on"], light["shield_on"]), (12, False, False, True))
-            self._post("charm", {"wear": "aurora"})
-        with self._at(2026, 3, 3, 13):
-            light = self._shop()["starlight"]
-            self.assertEqual((light["has_guard"], light["shield_cost"], light["shield_on"]), (True, None, False))
-
-    def test_orion_hunts_harder_once_settled_in(self):
-        self._no_duty()
-        self._wearing("orion", 6, 100)
-        with self._at(2026, 3, 2, 12):
-            self._buy("raid_titan")
-            self.assertEqual(self._log(30)["challenge_hit"]["damage"], 36)  # x1.2
-            self.assertEqual(self._wish("aim").status_code, 200)
-            self.assertEqual(self._wish("aim").status_code, 400)  # one waiting
-            hit = self._log(30)["challenge_hit"]
-            self.assertEqual((hit["damage"], hit["wishes"]), (54, ["aim"]))
-            self.assertEqual(self._wish("volley").status_code, 200)
-            self.assertEqual([self._log(30)["challenge_hit"]["damage"] for _ in range(4)], [47, 47, 47, 36])
-            self.assertEqual(self._shop()["starlight"]["stars"], 2)  # 7 (1/1's long log too) - 2 - 3
-            self.assertEqual(self._wish("quarry").status_code, 400)  # 5 stars
-        # Taken off: no hunt, and it rests a week before it can go back on.
-        with self._at(2026, 3, 2, 13):
-            self._post("charm", {"wear": "astra"})
-            self.assertEqual(self._log(30)["challenge_hit"]["damage"], 30)
-            self.assertEqual(self._post("charm", {"wear": "orion"}).status_code, 400)
-
-    def test_quarry_halves_the_counters(self):
-        self._no_duty()
-        self._wearing("orion", 6, 100)
-        with self._at(2026, 3, 2, 12):
-            self._buy("raid_titan")
-            self.assertEqual(self._wish("quarry").status_code, 200)
-            self.assertEqual(self._wish("quarry").status_code, 400)
-            hit = self._log(30)["challenge_hit"]
-            self.assertEqual((hit["damage"], hit["counter"]), (45, 21))  # 30 x1.2 x1.25; 42 halved
-        with self._at(2026, 3, 3, 13):
-            self.assertEqual(self._log(30)["challenge_hit"]["counter"], 42)
-
-    def _aurora(self, days):
-        with self._at(2026, 2, 9, 12):
-            self._post("charm", {"wear": "aurora"})
-        for day in range(days):
-            with self._at(2026, 2, 10 + day, 12):
-                StudyLog.objects.create(
-                    user=self.user, duration_minutes=60, date=date(2026, 2, 10 + day), bonus_item="overclock", bonus_bits=100
+    def test_an_old_backup_never_re_debits_the_refund(self):
+        economy = {
+            "purchases": [
+                {"item_id": item_id, "price": 900, "created_at": "2026-02-01T00:00:00Z"}
+                for item_id in (
+                    "charm:nova",
+                    "unlock:charm:astra",
+                    "blessing:steady",
+                    "unlock:blessing:ember",
+                    "charm:../../etc",
                 )
-
-    def test_ember_stretches_the_running_buff_once(self):
-        self._no_duty()
-        self._aurora(8)
+            ]
+        }
         with self._at(2026, 3, 2, 12):
-            self.assertEqual(self._shop()["starlight"]["stars"], 8)
-            self.assertEqual(self._wish("ember").status_code, 400)  # nothing running
-            self._buy("overclock")
-            before = BitPurchase.objects.get(user=self.user, item_id="overclock").expires_at
-            self.assertEqual(self._wish("ember").status_code, 200)
-            after = BitPurchase.objects.get(user=self.user, item_id="overclock").expires_at
-            self.assertEqual(after - before, timedelta(hours=12))
-            self.assertEqual(self._wish("ember").status_code, 400)  # once a buff
+            before = self._balance()
+            for _ in range(2):  # importing it twice changes nothing either
+                res = self.client.post(
+                    "/api/logs/import-backup/", {"logs": [], "economy": economy}, format="json"
+                )
+                self.assertEqual(res.status_code, 201, res.data)
+                self.assertEqual(res.data["restored_purchases"], 0)
+            self.assertEqual(self._balance(), before)
+        self.assertFalse(BitPurchase.objects.filter(user=self.user).exists())
 
-    def test_afterglow_cuts_the_cooldowns_running(self):
-        self._no_duty()
-        self._aurora(8)
+    # ---- Part 2: the catalog
+    def test_the_new_buffs_are_listed_with_their_terms(self):
+        from .economy import BUFF_COOLDOWN_HOURS, BUFFS
+
+        expected = {
+            "solar_flare": (700, 16),
+            "twilight": (700, 16),
+            "pulse_engine": (550, 12),
+            "one_shot_contract": (600, 18),
+            "coin_flip": (650, 12),
+        }
+        for item_id, (price, cooldown) in expected.items():
+            self.assertEqual(BUFFS[item_id]["price"], price, item_id)
+            self.assertEqual(BUFF_COOLDOWN_HOURS[item_id], cooldown, item_id)
         with self._at(2026, 3, 2, 12):
-            self.assertEqual(self._wish("afterglow").status_code, 400)  # nothing cooling
-            BitPurchase.objects.create(
-                user=self.user, item_id="overclock", price=600, expires_at=datetime(2026, 3, 2, 11, tzinfo=self.tokyo),
-                state={"ended_at": datetime(2026, 3, 2, 11, tzinfo=self.tokyo).isoformat()},
-            )
-            self.assertIn("overclock", self._shop()["buff_cooldowns"])  # 12 hours: until 23:00
-            self.assertEqual(self._wish("afterglow").status_code, 200)
-            self.assertNotIn("overclock", self._shop()["buff_cooldowns"])
+            offers = {b["item_id"]: b for b in self._shop()["buffs"]}
+        self.assertEqual(offers["solar_flare"]["window"], "midday")
+        self.assertEqual(offers["twilight"]["window"], "evening")
+        self.assertEqual(offers["solar_flare"]["max_bonus"], 1000)
+        self.assertEqual(offers["twilight"]["max_bonus"], 1000)
+        self.assertEqual(offers["pulse_engine"]["max_bonus"], 825)
+        self.assertEqual(offers["one_shot_contract"]["max_bonus"], 1200)
+        self.assertIsNone(offers["coin_flip"]["max_bonus"])  # down to luck
+        self.assertTrue(offers["one_shot_contract"]["no_refund"])
+        self.assertTrue(offers["iron_contract"]["no_refund"])
+        for item_id in ("solar_flare", "twilight", "pulse_engine", "coin_flip"):
+            self.assertFalse(offers[item_id]["no_refund"], item_id)
 
-    # ---- bank
-    def test_loans_have_limits_one_at_a_time_and_interest(self):
+    def test_the_new_buffs_sit_cheapest_first_among_themselves(self):
+        from .economy import BUFFS
+
+        prices = [BUFFS[i]["price"] for i in BUFFS if i in self.NEW]
+        self.assertEqual(prices, sorted(prices))
+        ids = list(BUFFS)
+        # Right after WARM-UP, before the pricier buffs.
+        self.assertEqual(ids[1 : 1 + len(self.NEW)], [i for i in ids if i in self.NEW])
+        self.assertTrue(all(BUFFS[i]["price"] <= BUFFS[ids[1 + len(self.NEW)]]["price"] for i in self.NEW))
+
+    def test_the_crate_draws_four_of_them_but_never_the_contract(self):
+        from .economy import BUFFS
+
+        pool = BUFFS["mystery_crate"]["crate"]
+        for item_id in ("solar_flare", "twilight", "pulse_engine", "coin_flip"):
+            self.assertGreater(pool[item_id], 0, item_id)
+        for item_id in ("one_shot_contract", "iron_contract", "category_lock"):
+            self.assertNotIn(item_id, pool)
+
+    def test_the_crate_can_open_into_a_new_buff(self):
+        with self._at(2026, 3, 2, 12), mock.patch("tracker.economy.roll_crate", return_value="coin_flip"):
+            self.assertEqual(self._buy("mystery_crate").status_code, 201)
+            active = self._active()
+        self.assertEqual((active["item_id"], active["via"], active["remaining_uses"]), ("coin_flip", "mystery_crate", 12))
+
+    # ---- SOLAR FLARE
+    def test_solar_flare_pays_only_on_sessions_touching_midday(self):
+        with self._at(2026, 3, 2, 9, 0):
+            self.assertEqual(self._buy("solar_flare").status_code, 201)
+            self.assertEqual(self._log(60), 0)  # 08:00-09:00
+        with self._at(2026, 3, 2, 11, 30):
+            self.assertEqual(self._log(60), 100)  # 10:30-11:30 touches 11:00
+        with self._at(2026, 3, 2, 16, 0):
+            self.assertEqual(self._log(30), 50)  # 15:30-16:00
+        with self._at(2026, 3, 2, 16, 59):
+            self.assertEqual(self._log(30), 0)  # 16:29-16:59
+        with self._at(2026, 3, 2, 17, 30):
+            self.assertEqual(self._log(120), 200)  # 15:30-17:30 started inside
+        with self._at(2026, 3, 3, 10, 59):
+            self.assertEqual(self._log(30), 0)  # 10:29-10:59
+            self.assertEqual(self._active()["remaining_minutes"], 600 - 210)
+
+    def test_solar_flare_caps_at_ten_hours_and_ends_after_72h(self):
+        with self._at(2026, 3, 2, 10, 0):
+            self._buy("solar_flare")
+        for day in (2, 3, 4):
+            with self._at(2026, 3, day, 14, 0):
+                self._log(180)
+        with self._at(2026, 3, 4, 15, 0):
+            self.assertEqual(self._log(180), 100)  # the last hour of 10
+            self.assertIsNone(self._active())
+        with self._at(2026, 3, 5, 9, 0):
+            self.assertIsNone(self._active())
+
+    def test_solar_flare_timing(self):
+        for hour, state, starts in ((10, "later", "TODAY 11:00"), (11, "now", "NOW"), (15, "now", "NOW"), (16, "later", "TOMORROW 11:00")):
+            with self._at(2026, 3, 2, hour, 30 if hour == 10 else 0):
+                timing = self._offer("solar_flare")["timing"]
+                self.assertEqual((timing["state"], timing["starts"]), (state, starts), hour)
+
+    # ---- TWILIGHT
+    def test_twilight_pays_only_on_sessions_touching_the_evening(self):
+        with self._at(2026, 3, 2, 12, 0):
+            self.assertEqual(self._buy("twilight").status_code, 201)
+            self.assertEqual(self._log(60), 0)
+        with self._at(2026, 3, 2, 16, 59):
+            self.assertEqual(self._log(30), 0)  # 16:29-16:59
+        with self._at(2026, 3, 2, 17, 0):
+            self.assertEqual(self._log(60), 100)  # 16:00-17:00
+        with self._at(2026, 3, 2, 21, 0):
+            self.assertEqual(self._log(30), 50)  # 20:30-21:00
+        with self._at(2026, 3, 2, 21, 31):
+            self.assertEqual(self._log(30), 0)  # 21:01-21:31
+        with self._at(2026, 3, 3, 0, 30):
+            self.assertEqual(self._log(240), 300)  # 20:30-00:30, capped at 3h a log
+
+    def test_twilight_timing(self):
+        for hour, state, starts in ((16, "later", "TODAY 17:00"), (17, "now", "NOW"), (20, "now", "NOW"), (21, "later", "TOMORROW 17:00")):
+            with self._at(2026, 3, 2, hour):
+                timing = self._offer("twilight")["timing"]
+                self.assertEqual((timing["state"], timing["starts"]), (state, starts), hour)
+
+    def test_a_session_past_the_expiry_still_counts_within_the_grace(self):
+        with self._at(2026, 3, 2, 18, 0):
+            self._buy("twilight")  # runs until 03-05 18:00
+        with self._at(2026, 3, 5, 19, 0):
+            self.assertEqual(self._log(90), 150)  # 17:30-19:00, begun before the end
+        with self._at(2026, 3, 5, 19, 30):
+            self.assertEqual(self._log(20), 0)  # begun after it ended
+
+    # ---- PULSE ENGINE
+    def test_pulse_engine_pays_only_20_to_35_minute_logs(self):
         with self._at(2026, 3, 2, 12):
-            res = self._post("bank", {"action": "borrow", "plan": "study", "amount": 100})
-            self.assertEqual(res.status_code, 400)  # nothing studied in 30 days
-            self._log(600)
-            before = self._shop()["bits"]["balance"]
-            self.assertEqual(self._post("bank", {"action": "borrow", "plan": "study", "amount": 300}).status_code, 200)
-            self.assertEqual(self._post("bank", {"action": "borrow", "plan": "study", "amount": 1}).status_code, 400)
-            self.assertEqual(self._post("bank", {"action": "borrow", "plan": "standard", "amount": 10000}).status_code, 200)
-            self.assertEqual(self._shop()["bits"]["balance"], before + 10300)
-        with self._at(2026, 3, 4, 12):
-            loans = {l["plan"]: l for l in self._shop()["bank"]["loans"]}
-            self.assertEqual(loans["standard"]["owed"], 10100)  # 0.5% a day
-            self.assertEqual(loans["study"]["owed"], 300)  # interest-free for 14 days
-            res = self._post("bank", {"action": "repay", "loan": loans["standard"]["id"], "amount": 99999})
-            self.assertEqual(res.status_code, 200)
-            self.assertNotIn("standard", {l["plan"] for l in res.data["bank"]["loans"]})
-        with self._at(2026, 3, 17, 12):
-            loans = {l["plan"]: l for l in self._shop()["bank"]["loans"]}
-            self.assertEqual(loans["study"]["owed"], 303)
-        for bad in ({"action": "borrow", "plan": "emergency", "amount": 5}, {"action": "deposit", "amount": -5},
-                    {"action": "deposit", "amount": True}, {"action": "nope"}):
-            self.assertEqual(self._post("bank", bad).status_code, 400, bad)
+            self.assertEqual(self._buy("pulse_engine").status_code, 201)
+            self.assertEqual(self._log(19), 0)
+            self.assertEqual(self._log(36), 0)
+            self.assertEqual(self._log(180), 0)
+            # Outside the range uses nothing up, and the buff keeps running.
+            self.assertEqual(self._active()["remaining_uses"], 15)
+            self.assertEqual(self._log(20), 55)
+            self.assertEqual(self._log(35), 55)
+            self.assertEqual(self._active()["remaining_uses"], 13)
 
-    def test_the_vault_pays_on_study_days_only(self):
-        with self._at(2026, 3, 2, 10):
-            before = self._shop()["bits"]["balance"]
-            self.assertEqual(self._post("bank", {"action": "deposit", "amount": 10000}).status_code, 200)
-            self.assertEqual(self._shop()["bits"]["balance"], before - 10000)
+    def test_pulse_engine_runs_out_after_15_logs(self):
+        with self._at(2026, 3, 2, 12):
+            self._buy("pulse_engine")
+            paid = sum(self._log(25) for _ in range(15))
+            self.assertEqual(paid, 825)
+            self.assertIsNone(self._active())
+            self.assertEqual(self._log(25), 0)
+
+    def test_pulse_engine_cancel_refunds_its_unused_share(self):
+        with self._at(2026, 3, 2, 12):
+            self._buy("pulse_engine")
+            for _ in range(3):
+                self._log(30)
+            res = self.client.post("/api/bits/cancel/", {}, format="json")
+        self.assertEqual(res.data["refunded"], 550 * 12 * 2 // (15 * 3))
+
+    # ---- ONE-SHOT CONTRACT
+    def test_one_shot_contract_pays_double_on_one_long_log(self):
+        with self._at(2026, 3, 2, 12):
+            before = self._balance()
+            self.assertEqual(self._buy("one_shot_contract").status_code, 201)
+            self.assertEqual(self._log(149), 0)
+            self.assertEqual(self._active()["remaining_uses"], 1)
+            self.assertEqual(self._log(150), 1200)
+            self.assertIsNone(self._active())
+            # -600 stake, +1,200, plus the base rate for 149 + 150 minutes.
+            self.assertEqual(self._balance(), before - 600 + 1200 + (299 * 100) // 60)
+            self.assertEqual(self._buy("one_shot_contract").status_code, 400)  # cooling down
+
+    def test_one_shot_contract_cancel_refunds_nothing(self):
+        with self._at(2026, 3, 2, 12):
+            before = self._balance()
+            self._buy("one_shot_contract")
+            active = self._active()
+            self.assertEqual(active["refund"], 0)
+            self.assertTrue(active["no_refund"])
+            res = self.client.post("/api/bits/cancel/", {}, format="json")
+        self.assertEqual(res.data["refunded"], 0)
+        self.assertEqual(res.data["bits"]["balance"], before - 600)
+
+    def test_one_shot_contract_lapses_after_24h(self):
+        with self._at(2026, 3, 2, 12):
+            self._buy("one_shot_contract")
             self._log(60)
-        with self._at(2026, 3, 4, 10):
-            vault = self._shop()["bank"]["vault"]
-            self.assertEqual((vault["balance"], vault["interest"]), (10050, 50))  # 3/3 had no study
-            self.assertEqual(self._post("bank", {"action": "withdraw", "amount": 10051}).status_code, 400)
-            self.assertEqual(self._post("bank", {"action": "withdraw", "amount": 10050}).status_code, 200)
+        with self._at(2026, 3, 3, 16):
+            self.assertIsNone(self._active())
+            self.assertEqual(self._log(200), 0)
 
-    def test_the_summary_keeps_the_vault_out_of_the_wallet(self):
-        # The client rebuilds the wallet from the logs plus the server's flows:
-        # without `bank` a deposit would stay in the header balance.
-        with self._at(2026, 3, 2, 10):
-            self._log(30)
-            self._post("bank", {"action": "borrow", "plan": "standard", "amount": 1000})
-            self._post("bank", {"action": "deposit", "amount": 4000})
-            shop = self._shop()
-            bits = shop["bits"]
-            self.assertEqual(bits["bank"], 1000 - 4000)
-            self.assertEqual(
-                bits["balance"],
-                bits["earned"] - bits["spent"] + bits["trade"] + bits["bank"],
-            )
-            self.assertEqual(shop["bank"]["vault"]["balance"], 4000)
-            self.assertEqual(shop["bank"]["vault"]["today_minutes"], 30)
-            history = shop["bank"]["history"]
-            self.assertEqual([(h["kind"], h["amount"]) for h in history], [("deposit", 4000), ("loan", 1000)])
-            self.assertEqual(history[1]["plan"], "standard")
-            self._post("bank", {"action": "repay", "loan": history[1]["id"], "amount": 100})
-            self.assertEqual(self._shop()["bank"]["history"][0]["plan"], "standard")
-
-    def test_a_reset_forgets_the_bank_and_the_charms(self):
+    def test_an_imported_running_contract_refunds_nothing(self):
+        economy = {
+            "purchases": [
+                {
+                    "item_id": "one_shot_contract",
+                    "price": 600,
+                    "remaining_uses": 1,
+                    "created_at": "2026-03-02T02:00:00Z",
+                    "expires_at": "2026-03-03T02:00:00Z",
+                }
+            ]
+        }
         with self._at(2026, 3, 2, 12):
-            self._post("charm", {"wear": "nova"})
-            self._post("bank", {"action": "borrow", "plan": "standard", "amount": 1000})
-            self._post("bank", {"action": "deposit", "amount": 500})
-            self.assertEqual(self.client.post("/api/bits/reset/", {}, format="json").status_code, 200)
-            shop = self._shop()
-            self.assertEqual((shop["starlight"]["charm"], shop["starlight"]["worn"]), ("astra", False))
-            self.assertIsNone(shop["starlight"]["charms"]["worn"])
-            self.assertEqual((shop["bank"]["owed"], shop["bank"]["vault"]["balance"]), (0, 0))
+            res = self.client.post("/api/logs/import-backup/", {"logs": [], "economy": economy}, format="json")
+            self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(BitPurchase.objects.get(user=self.user).refunded, 0)
 
-    def test_a_backup_brings_the_bank_and_the_charm_back(self):
-        from .backup import export_economy
-
+    # ---- COIN FLIP
+    def test_coin_flip_pays_two_and_a_half_times_on_a_hit(self):
         with self._at(2026, 3, 2, 12):
-            self._post("charm", {"wear": "nova"})
-            self._post("bank", {"action": "borrow", "plan": "standard", "amount": 1000})
-            saved = export_economy(self.user)
-            saved["bank"][0]["plan"] = "standard"
-            BitPurchase.objects.filter(user=self.user).delete()
-            from .models import BankEntry
+            self.assertEqual(self._buy("coin_flip").status_code, 201)
+            with mock.patch("tracker.economy.random.random", return_value=0.49):
+                self.assertEqual(self._log(60), 150)  # 100 base * 1.5
+                self.assertEqual(self._log(30), 75)
+                self.assertEqual(self._log(240), 450)  # 3h counted: 300 * 1.5
+            with mock.patch("tracker.economy.random.random", return_value=0.5):
+                self.assertEqual(self._log(60), 0)
+            # Hits and misses each use one flip.
+            self.assertEqual(self._active()["remaining_uses"], 8)
 
-            BankEntry.objects.filter(user=self.user).delete()
-            UserProfile.objects.filter(user=self.user).update(charm="", charm_log=[], shields=[])
-            restore_economy(self.user, saved, {})
-            shop = self._shop()
-            self.assertEqual(shop["starlight"]["charm"], "nova")
-            self.assertEqual(shop["bank"]["loans"][0]["owed"], 1000)
+    def test_coin_flip_runs_out_after_12_flips(self):
+        with self._at(2026, 3, 2, 12):
+            self._buy("coin_flip")
+            with mock.patch("tracker.economy.random.random", return_value=0.9):
+                for _ in range(12):
+                    self.assertEqual(self._log(60), 0)
+            self.assertIsNone(self._active())
+
+    def test_lucky_byte_still_pays_a_whole_number(self):
+        with self._at(2026, 3, 2, 12):
+            self._buy("lucky_byte")
+            with mock.patch("tracker.economy.random.random", return_value=0.1):
+                bonus = self._log(50)
+        self.assertEqual(bonus, 83 * 2)
+        self.assertIsInstance(StudyLog.objects.filter(user=self.user).latest("id").bonus_bits, int)

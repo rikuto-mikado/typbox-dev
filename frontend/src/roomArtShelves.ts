@@ -215,19 +215,6 @@ export const SHELVES_ART: Record<string, Art> = {
     disc(p, 2, 14.5, 1.3, C.ink2);
     disc(p, 13.5, 14.5, 1.3, C.ink2);
   },
-  cardboard_boxes: (p) => {
-    const carton = (x: number, y: number, w: number, h: number) => {
-      p.rect(x, y, w, h, C.cork);
-      p.rect(x, y, w, 1, '#d8b483');
-      p.rect(x + Math.floor(w / 2) - 1, y, 2, h, '#e0d0a8');
-      p.rect(x + w - 1, y + 1, 1, h - 1, C.cork2);
-    };
-    carton(0, 7, 9, 9);
-    carton(9, 9, 7, 7);
-    carton(2, 1, 7, 6);
-    p.rect(1, 12, 3, 2, C.ink3);
-    p.rect(11, 12, 3, 1, C.red);
-  },
   plastic_crates: (p) => {
     for (const y of [0, 8]) {
       p.rect(0, y, 8, 8, S.a);

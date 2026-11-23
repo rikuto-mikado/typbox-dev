@@ -33,7 +33,7 @@ ZONE = ZoneInfo("Asia/Tokyo")
 NOW = datetime(2026, 10, 14, 8, 0, tzinfo=ZONE)
 DAYS = 92
 OUT = Path(settings.BASE_DIR).parent / "frontend" / "public" / "demo" / "snapshot.json"
-ENDPOINTS = ["/auth/me/", "/categories/", "/logs/", "/bits/", "/bits/trade/", "/room/"]
+ENDPOINTS = ["/auth/me/", "/categories/", "/logs/", "/bits/", "/room/"]
 
 SUBJECTS = {
     "MATH": ("Mathematics", "#38bdf8", 40, ["Linear algebra", "Calculus problems", "Probability", "Past exam"]),
@@ -96,7 +96,6 @@ class Command(BaseCommand):
             self._morning_shopping(day, offset)
             self._study(day, offset)
 
-        self._invest()
         with self._at(NOW.replace(hour=7, minute=30)):
             self._log(NOW.date(), 45, NOW.replace(hour=7, minute=30))
         with self._at(NOW):
@@ -105,6 +104,7 @@ class Command(BaseCommand):
             done.completed_at = NOW - timedelta(days=9)
             done.save(update_fields=["completed_at"])
             self._keep_something_running()
+            self._bind_blessings()
             data = {}
             for endpoint in ENDPOINTS:
                 res = self.client.get(f"/api{endpoint}")
@@ -147,6 +147,8 @@ class Command(BaseCommand):
                 "date": day.isoformat(),
                 "duration_minutes": minutes,
                 "topic": self.rng.choice(SUBJECTS[code][3]),
+                # Most sessions are timed with the stopwatch.
+                "via_timer": self.rng.random() < 0.7,
             },
             format="json",
         )
@@ -164,12 +166,6 @@ class Command(BaseCommand):
                 if balance >= STARTER_PACK_PRICE:
                     self.client.post("/api/bits/buy/", {"item_id": "pack_study"}, format="json")
                 return
-            shop = self.client.get("/api/bits/").data
-            # Pay TYPBOX BANK back before shopping, like a player would.
-            for loan in (shop.get("bank") or {}).get("loans", []):
-                pay = min(loan["owed"], self._balance())
-                if loan["plan"] == "emergency" and pay > 0:
-                    self.client.post("/api/bits/bank/", {"action": "repay", "loan": loan["id"], "amount": pay}, format="json")
             shop = self.client.get("/api/bits/").data
             balance = self._balance()
             left = DAYS - offset
@@ -218,19 +214,14 @@ class Command(BaseCommand):
             self.client.put("/api/room/", {"layout": trial}, format="json")
             return
 
-    def _invest(self):
-        """A few small positions, after the shopping so they don't change it."""
-        for days_ago, asset, amount in (
-            (21, "global_index", 800),
-            (12, "tech_titans", 2000),
-            (5, "bio_venture", 200),
-        ):
-            with self._at(NOW - timedelta(days=days_ago)):
-                self.client.post(
-                    "/api/bits/trade/",
-                    {"asset": asset, "side": "buy", "amount": amount},
-                    format="json",
-                )
+    def _bind_blessings(self):
+        """A blessing on each subject still in progress, as a player would."""
+        for blessing_id, code in (("monolith", "MATH"), ("metronome", "ENGL"), ("chrono_sync", "CODE")):
+            self.client.post(
+                "/api/bits/blessing/",
+                {"bind": blessing_id, "category": self.categories[code].id},
+                format="json",
+            )
 
     def _keep_something_running(self):
         """The demo shows a buff at work and a fight under way."""

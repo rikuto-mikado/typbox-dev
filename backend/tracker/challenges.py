@@ -14,7 +14,8 @@ lazily on the first read after it runs out of time (settle_expired).
 
 BOSS RAID: every log committed while the raid is live strikes the boss for
 its minutes (at most MAX_HIT_MINUTES of one log; 90 min+ is a critical,
-x1.5). Each boss has a trait that changes how to fight it. Hits are kept in
+x1.5, from 60 min for a TIMER log under CHRONO SYNC). Each boss has a trait
+that changes how to fight it. Hits are kept in
 state['events'] and HP is replayed from them (plus the trait's heals), so a
 log deleted mid-raid takes its hit back and an edited one hits for its new
 length, up to what it hit for when committed. A HYDRA head whose category is
@@ -27,8 +28,8 @@ and it COUNTERs every hit that lands. Its blows never touch the wallet: what
 they would take is replayed by attacks.py into BitPurchase.struck and comes
 off the BOUNTY (the loot above the stake) when the boss goes down
 (_down_loot), never below the stake. So a slow win still gives the stake
-back, and a SHIELD or a wish keeps the bounty whole. A log a buff paid on, a
-NOVA SHIELD or ORION worn makes a hit land harder (_boost).
+back. A log a buff paid on hits harder (_boost); so does one under VANGUARD
+(blessings.py), which the boss can't counter either.
 
 RIVAL: a 72-hour duel against an NPC whose day runs on a schedule drawn
 from the date (rival_day), the same for everyone. Like a raid, it starts
@@ -49,7 +50,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from . import festivals
+from . import blessings, festivals
 from .models import BitPurchase, Category, StudyLog, UserProfile
 from .timezones import get_user_zone
 
@@ -67,7 +68,8 @@ CRIT_MULTIPLIER = 1.5
 #          no log) · dodge (a hit misses one time in four) · nocturne (a log
 #          committed in the daytime misses) · beans (short logs hit double)
 #          · reverse_armor (logs of 60 min or more do nothing) · afterimage
-#          (the same category as the last hit misses) · none.
+#          (the same category as the last hit misses) · the newer ones below
+#          (_trait_strike, _heals) · none.
 #   attack: added below (RAID_ATTACKS): what it does back, and how often.
 RAIDS = {
     "golem": {
@@ -129,6 +131,69 @@ RAIDS = {
         "loot": 3600,
         "trait": "none",
         "trait_line": "40 hours of HP and a week to bring it down.",
+    },
+    "chronos": {
+        "name": "CHRONOS",
+        "title": "THE TICKING HAND",
+        "price": 800,
+        "hp": 1000,
+        "days": 4,
+        "loot": 1600,
+        "trait": "timer_focus",
+        "trait_line": "TIMER logs hit x1.5; logs entered by hand only x0.5.",
+    },
+    "prism": {
+        "name": "PRISM",
+        "title": "SPLIT THE BEAM",
+        "price": 850,
+        "hp": 1200,
+        "days": 5,
+        "loot": 1700,
+        "trait": "variety",
+        "trait_line": "The day's first category hits x0.75; every other category that day x1.4.",
+    },
+    "swarm": {
+        "name": "SWARM",
+        "title": "DEATH BY A THOUSAND CUTS",
+        "price": 800,
+        "hp": 1000,
+        "days": 5,
+        "loot": 1600,
+        "trait": "swarm",
+        "trait_line": "Logs of 45 minutes or less hit x1.5; longer ones count as 45.",
+    },
+    "eclipse": {
+        "name": "ECLIPSE",
+        "title": "HALF IN SHADOW",
+        "price": 950,
+        "hp": 1300,
+        "days": 5,
+        "loot": 1950,
+        "trait": "twilight",
+        "trait_line": "Logs committed 05:00-08:59 or 21:00-00:59 hit x1.5; the rest x0.5.",
+    },
+    "leviathan": {
+        "name": "LEVIATHAN",
+        "title": "THE RISING TIDE",
+        "price": 1100,
+        "hp": 1600,
+        "days": 6,
+        "loot": 2300,
+        "trait": "escalate",
+        "trait_line": "The day's 1st log hits x0.75, the 2nd x1, the 3rd and after x1.4.",
+    },
+    "obelisk": {
+        "name": "OBELISK",
+        "title": "THE SILENT TEST",
+        "price": 2000,
+        "hp": 3000,
+        "days": 10,
+        "loot": 4800,
+        "trait": "monolith",
+        "trait_line": "No critical hits. Reach 3 hours in a day to shatter it for +90.",
+        "no_crit": True,
+        "shatter_at": 180,
+        "shatter": 90,
     },
     # Festival bosses (festivals.py): on sale only while their festival runs.
     "kagami": {
@@ -244,9 +309,9 @@ RAIDS = {
 }
 
 # How a boss fights back (attacks.py). It attacks every ATTACK_EVERY hours
-# from the start of the raid, whatever you do: nothing parries it, only a
-# charm's SHIELD or a wish stops a blow. It also COUNTERs every log that lands
-# on it (COUNTER_SHARE of its attack). Blows come off the bounty, not the
+# from the start of the raid, whatever you do: nothing parries it. It also
+# COUNTERs every log that lands on it (COUNTER_SHARE of its attack), unless
+# the log carried VANGUARD. Blows come off the bounty, not the
 # wallet: brought down a fifth of the way from the end (with a counter for
 # each day's hit), the bounty is about spent and the win gives back the
 # stake; sooner keeps more of it.
@@ -271,6 +336,12 @@ RAID_ATTACKS = {
     "warden": "CHAIN LASH",
     "phantom": "COLD TOUCH",
     "titan": "EARTHQUAKE",
+    "chronos": "SECOND HAND",
+    "prism": "REFRACTION",
+    "swarm": "STING VOLLEY",
+    "eclipse": "UMBRA",
+    "leviathan": "TIDAL CRUSH",
+    "obelisk": "RESONANT PULSE",
     "kagami": "MOCHI SLAM",
     "river": "STARFALL",
     "august": "HEATSTROKE",
@@ -303,7 +374,10 @@ BUFF_HIT_CAP = 2.0
 #   the first clear · heal / heal_noon: NIGHT heals this much, at noon as well ·
 #   regen_below / regen_heal: REGEN counts a day under these minutes as empty,
 #   and heals this much · regrow: when a head falls, this share of each other
-#   head's HP comes back · no_crit: long logs hit for their length only.
+#   head's HP comes back · no_crit: long logs hit for their length only ·
+#   shatter_at / shatter: a local day reaching these minutes adds this much
+#   damage, once · day_logs / day_heal: a full day with fewer logs heals this
+#   much · undo_below: a full day under these minutes heals what it dealt.
 INVERT_AT = 3
 
 
@@ -398,6 +472,90 @@ INVERTED_RAIDS = {
         "attack": _inverted_attack("WORLD BREAKER", 220),
         "inverted_of": "titan",
     },
+    "chronos_inverted": {
+        "name": "CHRONOS // INVERTED",
+        "title": "NO HANDS ON THE CLOCK",
+        "price": 1200,
+        "hp": 2600,
+        "days": 4,
+        "loot": 2600,
+        "first_bonus": 2000,
+        "trait": "timer_only",
+        "trait_line": "Only TIMER logs hit. Anything entered by hand misses.",
+        "attack": _inverted_attack("DEAD STOP", 120),
+        "inverted_of": "chronos",
+    },
+    "prism_inverted": {
+        "name": "PRISM // INVERTED",
+        "title": "WHITE NOISE",
+        "price": 1300,
+        "hp": 3000,
+        "days": 5,
+        "loot": 2900,
+        "first_bonus": 2000,
+        "trait": "unique_day",
+        "trait_line": "Each category hits once a day. A second log in it that day misses.",
+        "attack": _inverted_attack("BLINDING FLASH", 120),
+        "inverted_of": "prism",
+    },
+    "swarm_inverted": {
+        "name": "SWARM // INVERTED",
+        "title": "THE HIVE HEALS",
+        "price": 1200,
+        "hp": 2800,
+        "days": 5,
+        "loot": 2700,
+        "first_bonus": 2000,
+        "trait": "swarm_regen",
+        "trait_line": "Logs over 45 minutes count as 30. A full day with under 3 logs heals it 3 hours.",
+        "day_logs": 3,
+        "day_heal": 180,
+        "attack": _inverted_attack("HIVE SURGE", 120),
+        "inverted_of": "swarm",
+    },
+    "eclipse_inverted": {
+        "name": "ECLIPSE // INVERTED",
+        "title": "TOTALITY",
+        "price": 1400,
+        "hp": 3200,
+        "days": 5,
+        "loot": 3000,
+        "first_bonus": 2000,
+        "trait": "twilight_only",
+        "trait_line": "Only logs committed 05:00-08:59 or 21:00-00:59 hit.",
+        "attack": _inverted_attack("CORONA FLARE", 120),
+        "inverted_of": "eclipse",
+    },
+    "leviathan_inverted": {
+        "name": "LEVIATHAN // INVERTED",
+        "title": "ABYSSAL PRESSURE",
+        "price": 1600,
+        "hp": 3800,
+        "days": 6,
+        "loot": 3500,
+        "first_bonus": 2500,
+        "trait": "escalate_strict",
+        "trait_line": "The day's 1st log only breaks its guard (no damage), the 2nd hits x1, the 3rd and after x1.5.",
+        "attack": _inverted_attack("MAELSTROM", 140),
+        "inverted_of": "leviathan",
+    },
+    "obelisk_inverted": {
+        "name": "OBELISK // INVERTED",
+        "title": "THE UNMOVING",
+        "price": 2800,
+        "hp": 6000,
+        "days": 10,
+        "loot": 6800,
+        "first_bonus": 4500,
+        "trait": "monolith_strict",
+        "trait_line": "No critical hits. A full day under 4 hours heals all it took that day; 4 hours shatters it for +120.",
+        "no_crit": True,
+        "shatter_at": 240,
+        "shatter": 120,
+        "undo_below": 240,
+        "attack": _inverted_attack("MONOLITH FALL", 220),
+        "inverted_of": "obelisk",
+    },
 }
 for _spec in INVERTED_RAIDS.values():
     _dmg = _attack_bits(_spec, _spec["attack"]["every"])
@@ -421,7 +579,8 @@ HYDRA_MAX_HEADS = 3
 # life: what they do away from the desk, [(from, until, what)] in minutes of
 # the day, or {'week': [...], 'end': [...]} to differ on Saturday and Sunday.
 # prize: fixed, or for RUSH (whose week swings) the entry fee plus the base
-# rate for the hours the schedule projects for the duel.
+# rate for the hours the schedule projects for the duel. alternate: two plans
+# taken turn about, day by day (by the date, the same for everyone).
 RIVALS = {
     "orion": {
         "name": "ORION",
@@ -441,8 +600,8 @@ RIVALS = {
             "end": [(435, 480, "RUNNING"), (545, 770, "SWIM PRACTICE"), (830, 1130, "OUT WITH FRIENDS"), (1220, 1350, "WITH FAMILY")],
         },
     },
-    # Shown as NOX: NOVA is a STARLIGHT charm's name (charms.py). The id
-    # stays "nova" so bought duels and the record keep finding it.
+    # Shown as NOX. The id stays "nova" so bought duels and the record keep
+    # finding it.
     "nova": {
         "name": "NOX",
         "tag": "NIGHT OWL",
@@ -557,6 +716,111 @@ RIVALS = {
             "week": [(450, 535, "TUTORING"), (695, 835, "LAB"), (960, 1195, "STUDENT COUNCIL"), (1290, 1350, "FLASHCARDS, IN BED")],
             "end": [(450, 535, "VIOLIN"), (695, 835, "TUTORING"), (960, 1195, "MOCK INTERVIEW"), (1290, 1350, "FLASHCARDS, IN BED")],
         },
+    },
+    "sora": {
+        "name": "SORA",
+        "tag": "AFTERNOON DRIFT",
+        "motto": "Mornings are for sleeping. Afternoons are for me.",
+        "price": 500,
+        "prize": 1000,
+        "sessions": [
+            (780, 45, "ENGLISH READING"),
+            (870, 50, "WORLD HISTORY"),
+            (960, 45, "MATH DRILLS"),
+        ],
+        "sleep": (1380, 450),
+        "life": {
+            "week": [(480, 770, "AT THE CAFE JOB"), (1030, 1200, "SKATEBOARDING"), (1230, 1380, "WATCHING MOVIES")],
+            "end": [(540, 770, "FARMERS MARKET"), (1030, 1200, "AT THE SKATE PARK"), (1230, 1380, "GAME NIGHT")],
+        },
+    },
+    "hana": {
+        "name": "HANA",
+        "tag": "WEEKDAY PRO",
+        "motto": "Monday to Friday, I'm unstoppable. Weekends are mine.",
+        "price": 750,
+        "prize": 1500,
+        "week": {
+            **{
+                d: [
+                    (420, 90, "ACCOUNTING"),
+                    (1110, 90, "BUSINESS LAW"),
+                    (1215, 105, "CASE STUDIES"),
+                ]
+                for d in range(5)
+            },
+            5: [],
+            6: [],
+        },
+        "sleep": (1380, 360),
+        "life": {
+            "week": [(525, 1095, "AT THE OFFICE")],
+            "end": [(540, 720, "BRUNCH WITH FRIENDS"), (780, 1080, "HIKING"), (1140, 1380, "NO DESK, NO WAY")],
+        },
+    },
+    "ren": {
+        "name": "REN",
+        "tag": "DEEP DIVER",
+        "motto": "One sitting. Three hours. Every night.",
+        "price": 800,
+        "prize": 1600,
+        "jitter": 10,
+        "stretch": 0.05,
+        "sessions": [(1230, 180, "SYSTEMS, ALL OF IT")],
+        "sleep": (120, 600),
+        "life": {
+            "week": [(630, 1080, "AT THE DESIGN STUDIO"), (1110, 1215, "SWIMMING LAPS")],
+            "end": [(660, 900, "RECORD SHOPPING"), (930, 1215, "LONG BIKE RIDE")],
+        },
+    },
+    "leo": {
+        "name": "LEO",
+        "tag": "ALTERNATOR",
+        "motto": "Push hard one day, breathe the next.",
+        "price": 900,
+        "prize": 1800,
+        "alternate": [
+            [
+                (480, 120, "ORGANIC CHEMISTRY"),
+                (660, 120, "BIOLOGY"),
+                (900, 120, "PHYSICS"),
+            ],
+            [(1200, 60, "LIGHT REVIEW")],
+        ],
+        "sleep": (1410, 420),
+        "life": [(1080, 1190, "AT THE GYM"), (1275, 1405, "READING COMICS")],
+    },
+    "yuki": {
+        "name": "YUKI",
+        "tag": "LIBRARY GHOST",
+        "motto": "Nine to six, fourth floor, the desk by the window.",
+        "price": 1100,
+        "prize": 2200,
+        "jitter": 10,
+        "sessions": [
+            (540, 90, "PHILOSOPHY"),
+            (660, 90, "LINGUISTICS"),
+            (840, 90, "STATISTICS"),
+            (960, 90, "ARCHIVE RESEARCH"),
+        ],
+        "sleep": (1350, 390),
+        "life": {
+            "week": [(420, 530, "WALK TO THE LIBRARY"), (765, 830, "LUNCH ON THE STEPS"), (1070, 1345, "READING FOR FUN")],
+            "end": [(420, 530, "BAKING BREAD"), (765, 830, "LUNCH ON THE STEPS"), (1070, 1345, "SECONDHAND BOOKSTORES")],
+        },
+    },
+    "zen": {
+        "name": "ZEN",
+        "tag": "IRON MONK",
+        "motto": "Three hours before the sun. Four after it.",
+        "price": 1300,
+        "prize": 2700,
+        "sessions": [
+            (270, 180, "SUTRAS AND LOGIC"),
+            (1080, 240, "MATHEMATICS"),
+        ],
+        "sleep": (1350, 255),
+        "life": [(465, 590, "COLD SHOWER, LONG RUN"), (630, 1065, "TEACHING AT THE DOJO"), (1325, 1350, "MEDITATION")],
     },
     # Festival rivals. `dates` replaces the plan on those days ('MM-DD').
     "santa": {
@@ -688,12 +952,16 @@ RIVALS = {
 # The other side of each regular rival: their own ground. `rule` decides which
 # of your logs count (a session counts by when it began):
 #   hours: (from, until) local hours, may wrap midnight · max_log: only logs of
-#   at most this long · last_round: only the last 24 hours · sweep: every round
-#   must be won.
+#   at most this long · min_log: only logs of at least this long ·
+#   weekdays_only: only sessions begun Monday to Friday · timer_only: only TIMER
+#   logs · last_round: only the last 24 hours · sweep: every round must be won ·
+#   min_categories_per_round: a round counts only with this many categories
+#   logged in it · split_day: a round counts only with a session begun before
+#   12:00 and one at or after it.
 
 
 def _inverted_rival(base, **over):
-    plan = {k: v for k, v in RIVALS[base].items() if k not in ("week", "sessions")}
+    plan = {k: v for k, v in RIVALS[base].items() if k not in ("week", "sessions", "alternate")}
     return {
         **plan,
         "name": f"{RIVALS[base]['name']} // INVERTED",
@@ -806,6 +1074,122 @@ INVERTED_RIVALS = {
         sleep=(1320, 255),
         life=[(1160, 1320, "FLASHCARDS, IN BED")],
     ),
+    "sora_inverted": _inverted_rival(
+        "sora",
+        tag="HIGH NOON",
+        motto="The sun is up. So am I. For once.",
+        price=1000,
+        prize=2000,
+        first_bonus=2000,
+        rule={"hours": (12, 18)},
+        rule_line="Only sessions you start between 12:00 and 17:59 count.",
+        sessions=[
+            (720, 90, "ENGLISH READING"),
+            (825, 90, "WORLD HISTORY"),
+            (930, 90, "MATH DRILLS"),
+            (1035, 45, "REVIEW"),
+        ],
+        life=[(480, 715, "AT THE CAFE JOB"), (1095, 1380, "SKATEBOARDING")],
+    ),
+    "hana_inverted": _inverted_rival(
+        "hana",
+        tag="NO WEEKENDS",
+        motto="Five days. That's all either of us gets.",
+        price=1200,
+        prize=2400,
+        first_bonus=2000,
+        rule={"weekdays_only": True},
+        rule_line="Saturday and Sunday logs don't count: Monday to Friday only.",
+        week={
+            **{
+                d: [
+                    (330, 120, "ACCOUNTING"),
+                    (735, 45, "FLASHCARDS AT LUNCH"),
+                    (1110, 120, "BUSINESS LAW"),
+                    (1240, 120, "CASE STUDIES"),
+                ]
+                for d in range(5)
+            },
+            5: [],
+            6: [],
+        },
+        sleep=(1380, 300),
+        life={
+            "week": [(465, 730, "AT THE OFFICE"), (785, 1100, "AT THE OFFICE")],
+            "end": [(540, 720, "BRUNCH WITH FRIENDS"), (780, 1080, "HIKING"), (1140, 1380, "NO DESK, NO WAY")],
+        },
+    ),
+    "ren_inverted": _inverted_rival(
+        "ren",
+        tag="ONE SHOT",
+        motto="If it's under ninety minutes, it didn't happen.",
+        price=1300,
+        prize=2600,
+        first_bonus=2000,
+        rule={"min_log": 90},
+        rule_line="Only logs of 90 minutes or more count.",
+        sessions=[
+            (5, 100, "ONE MORE CHAPTER"),
+            (1170, 240, "SYSTEMS, ALL OF IT"),
+        ],
+        life={
+            "week": [(630, 1080, "AT THE DESIGN STUDIO"), (1100, 1160, "SWIMMING LAPS")],
+            "end": [(660, 900, "RECORD SHOPPING"), (930, 1160, "LONG BIKE RIDE")],
+        },
+    ),
+    "leo_inverted": _inverted_rival(
+        "leo",
+        tag="NO SINGLE TRACK",
+        motto="One subject a day is how you forget the others.",
+        price=1300,
+        prize=2600,
+        first_bonus=2000,
+        rule={"min_categories_per_round": 2},
+        rule_line="A 24-hour round only counts if you log at least 2 different categories in it.",
+        alternate=[
+            [
+                (420, 150, "ORGANIC CHEMISTRY"),
+                (600, 150, "BIOLOGY"),
+                (840, 150, "PHYSICS"),
+            ],
+            [(1140, 120, "LIGHT REVIEW"), (1290, 90, "PROBLEM SETS")],
+        ],
+        life=[(1005, 1130, "AT THE GYM")],
+    ),
+    "yuki_inverted": _inverted_rival(
+        "yuki",
+        tag="SILENT STACKS",
+        motto="Start the clock. Say nothing. Stop it when you're done.",
+        price=1500,
+        prize=3200,
+        first_bonus=2500,
+        rule={"timer_only": True},
+        rule_line="Only logs recorded with the TIMER (stopwatch) count.",
+        sessions=[
+            (510, 90, "PHILOSOPHY"),
+            (615, 90, "LINGUISTICS"),
+            (750, 90, "STATISTICS"),
+            (855, 90, "ARCHIVE RESEARCH"),
+            (960, 90, "THESIS NOTES"),
+        ],
+        life=[(420, 505, "WALK TO THE LIBRARY"), (1070, 1345, "READING FOR FUN")],
+    ),
+    "zen_inverted": _inverted_rival(
+        "zen",
+        tag="TWO BELLS",
+        motto="One bell at dawn, one at dusk. Answer both.",
+        price=1800,
+        prize=3800,
+        first_bonus=3000,
+        rule={"split_day": True},
+        rule_line="A 24-hour round only counts if you log both before 12:00 and at or after 12:00.",
+        sessions=[
+            (240, 240, "SUTRAS AND LOGIC"),
+            (1020, 270, "MATHEMATICS"),
+        ],
+        sleep=(1320, 225),
+        life=[(490, 1010, "TEACHING AT THE DOJO")],
+    ),
 }
 RIVALS.update(INVERTED_RIVALS)
 
@@ -867,6 +1251,8 @@ def rival_day(rival_id, day):
     topic)], the same for everyone, jittered by the date."""
     spec = RIVALS[rival_id]
     base = spec.get("dates", {}).get(day.strftime("%m-%d"))
+    if base is None and "alternate" in spec:
+        base = spec["alternate"][day.toordinal() % len(spec["alternate"])]
     if base is None:
         base = spec["week"][day.weekday()] if "week" in spec else spec["sessions"]
     rng = random.Random(f"typbox-rival-{rival_id}-{day.isoformat()}")
@@ -947,22 +1333,48 @@ def _in_hours(hour, window):
     return begin <= hour < until if begin < until else hour >= begin or hour < until
 
 
+# The rule keys that decide which logs count (or whether a round does).
+LOG_RULES = (
+    "hours",
+    "max_log",
+    "min_log",
+    "weekdays_only",
+    "timer_only",
+    "min_categories_per_round",
+    "split_day",
+)
+
+
 def _duel_minutes(user, rule, start, end):
     """Your minutes for a stretch of the duel, as an INVERTED rival's rule counts
     them. A session counts by when it began."""
-    if not rule or not ("hours" in rule or "max_log" in rule):
+    if not rule or not any(key in rule for key in LOG_RULES):
         return _logged_minutes(user, start, end)
     total = 0
-    for created, minutes in StudyLog.objects.filter(
+    categories = set()
+    halves = set()
+    for created, minutes, via_timer, category_id in StudyLog.objects.filter(
         user=user, created_at__gte=start, created_at__lt=end
-    ).values_list("created_at", "duration_minutes"):
+    ).values_list("created_at", "duration_minutes", "via_timer", "category_id"):
+        began = _local(user, created - timedelta(minutes=minutes))
         if "max_log" in rule and minutes > rule["max_log"]:
             continue
-        if "hours" in rule and not _in_hours(
-            _local(user, created - timedelta(minutes=minutes)).hour, rule["hours"]
-        ):
+        if "min_log" in rule and minutes < rule["min_log"]:
+            continue
+        if rule.get("timer_only") and not via_timer:
+            continue
+        if rule.get("weekdays_only") and began.weekday() >= 5:
+            continue
+        if "hours" in rule and not _in_hours(began.hour, rule["hours"]):
             continue
         total += minutes
+        if category_id is not None:
+            categories.add(category_id)
+        halves.add("am" if began.hour < 12 else "pm")
+    if len(categories) < rule.get("min_categories_per_round", 0):
+        return 0
+    if rule.get("split_day") and len(halves) < 2:
+        return 0
     return total
 
 
@@ -1028,20 +1440,78 @@ def duel_outcome(rival_id, rounds):
 # ==========================================
 
 
-def _hit(spec, minutes, kind):
-    """Damage of one log for the kinds that land."""
+def _hit(spec, minutes, kind, cap=MAX_HIT_MINUTES):
+    """Base damage of one log for the kinds that land (before the trait's
+    multiplier and the log's boost). `cap`: the most of one log that counts."""
     if kind not in ("hit", "crit"):
         return 0
-    counted = min(minutes, MAX_HIT_MINUTES)
+    counted = min(minutes, cap, MAX_HIT_MINUTES)
     if spec["trait"] == "beans" and minutes <= BEAN_MINUTES:
         return counted * 2
-    if spec.get("no_crit"):
-        return counted
-    return int(round(counted * CRIT_MULTIPLIER)) if minutes >= CRIT_MINUTES else counted
+    if kind == "crit" and not spec.get("no_crit"):
+        return int(round(counted * CRIT_MULTIPLIER))
+    return counted
 
 
-def _landed_kind(spec, minutes):
-    return "crit" if minutes >= CRIT_MINUTES and not spec.get("no_crit") else "hit"
+def _landed_kind(spec, minutes, crit_at=CRIT_MINUTES):
+    return "crit" if minutes >= crit_at and not spec.get("no_crit") else "hit"
+
+
+# SWARM: logs this short hit harder; longer ones count only this much (the
+# INVERTED side counts them as SWARM_REGEN_CAP).
+SWARM_MINUTES = 45
+SWARM_REGEN_CAP = 30
+# ECLIPSE: the local hours its twilight covers (a log by its commit).
+TWILIGHT_HOURS = frozenset({5, 6, 7, 8, 21, 22, 23, 0})
+
+
+def _day_events(user, state, moment):
+    """The raid's earlier events (any kind) committed on the local day of `moment`."""
+    day = _local(user, moment).date()
+    return [
+        e
+        for e in state.get("events", [])
+        if _local(user, datetime.fromisoformat(e["at"])).date() == day
+    ]
+
+
+def _trait_strike(spec, log, state, now):
+    """How the newer traits take a log: (kind or None to decide as usual,
+    multiplier, minutes cap, bonus damage)."""
+    trait = spec["trait"]
+    minutes = log.duration_minutes
+    if trait == "timer_focus":
+        return None, 1.5 if log.via_timer else 0.5, MAX_HIT_MINUTES, 0
+    if trait == "timer_only":
+        return (None if log.via_timer else "miss"), 1.0, MAX_HIT_MINUTES, 0
+    if trait in ("swarm", "swarm_regen"):
+        if minutes <= SWARM_MINUTES:
+            return None, 1.5 if trait == "swarm" else 1.0, MAX_HIT_MINUTES, 0
+        return None, 1.0, SWARM_MINUTES if trait == "swarm" else SWARM_REGEN_CAP, 0
+    if trait in ("twilight", "twilight_only"):
+        dusk = _local(log.user, now).hour in TWILIGHT_HOURS
+        if trait == "twilight_only":
+            return (None if dusk else "miss"), 1.0, MAX_HIT_MINUTES, 0
+        return None, 1.5 if dusk else 0.5, MAX_HIT_MINUTES, 0
+    today = _day_events(log.user, state, now)
+    if trait == "variety":
+        first = today[0].get("cat") if today else log.category_id
+        return None, 0.75 if log.category_id == first else 1.4, MAX_HIT_MINUTES, 0
+    if trait == "unique_day":
+        struck = any(e.get("cat") == log.category_id and e.get("kind") in ("hit", "crit") for e in today)
+        return ("miss" if struck else None), 1.0, MAX_HIT_MINUTES, 0
+    if trait in ("escalate", "escalate_strict"):
+        nth = len(today) + 1
+        if nth == 1:
+            return ("guard", 1.0, MAX_HIT_MINUTES, 0) if trait == "escalate_strict" else (None, 0.75, MAX_HIT_MINUTES, 0)
+        if nth == 2:
+            return None, 1.0, MAX_HIT_MINUTES, 0
+        return None, 1.4 if trait == "escalate" else 1.5, MAX_HIT_MINUTES, 0
+    if "shatter_at" in spec:
+        before = sum(e.get("min", 0) for e in today)
+        reached = before < spec["shatter_at"] <= before + minutes
+        return None, 1.0, MAX_HIT_MINUTES, spec["shatter"] if reached else 0
+    return None, 1.0, MAX_HIT_MINUTES, 0
 
 
 def _heals(purchase, spec, upto):
@@ -1062,15 +1532,28 @@ def _heals(purchase, spec, upto):
             break
         if spec["trait"] == "night":
             out.append((midnight, night_heal))
-        elif spec["trait"] == "regen" and day > start_day:
+        elif day > start_day and (
+            spec["trait"] == "regen" or "day_logs" in spec or "undo_below" in spec
+        ):
             begin = _midnight(user, day)
-            logged = sum(
-                e.get("min", 0)
+            that_day = [
+                e
                 for e in purchase.state.get("events", [])
                 if begin <= datetime.fromisoformat(e["at"]) < midnight
-            )
-            if (logged < spec["regen_below"]) if "regen_below" in spec else not logged:
-                out.append((midnight, spec.get("regen_heal", REGEN_HEAL)))
+            ]
+            logged = sum(e.get("min", 0) for e in that_day)
+            if spec["trait"] == "regen":
+                if (logged < spec["regen_below"]) if "regen_below" in spec else not logged:
+                    out.append((midnight, spec.get("regen_heal", REGEN_HEAL)))
+            elif "day_logs" in spec:
+                # SWARM // INVERTED: a thin day lets the hive heal.
+                if len(that_day) < spec["day_logs"]:
+                    out.append((midnight, spec["day_heal"]))
+            elif logged < spec["undo_below"]:
+                # OBELISK // INVERTED: a day short of its mark is undone.
+                dealt = sum(e.get("dmg", 0) for e in that_day)
+                if dealt:
+                    out.append((midnight, dealt))
         day += timedelta(days=1)
     return out
 
@@ -1264,7 +1747,7 @@ def settle_expired(user, now=None):
             )
             if locked is not None:
                 _sync_attacks(locked, now)
-    # ATTACKS: what the raids' blows took, and the bank covering it.
+    # ATTACKS: what the raids' blows took off their bounties.
     from . import attacks
 
     attacks.sync(user, now)
@@ -1533,7 +2016,11 @@ def apply_to_new_log(log, now=None):
                 ),
                 None,
             )
-        if spec["trait"] == "armor" and minutes < 60:
+        forced, mult, cap, bonus = _trait_strike(spec, log, state, now)
+        crit_at = _crit_at(log)
+        if forced is not None:
+            kind = forced
+        elif spec["trait"] == "armor" and minutes < 60:
             kind = "block"
         elif spec["trait"] == "nocturne" and _local(log.user, now).hour in DAYLIGHT_HOURS:
             kind = "miss"
@@ -1546,9 +2033,13 @@ def apply_to_new_log(log, now=None):
         elif spec["trait"] == "afterimage" and _same_as_last_hit(state, log):
             kind = "miss"
         else:
-            kind = _landed_kind(spec, minutes)
-        boost, wished = _boost(log, kind, now) if (state.get("attack") or {}).get("hp") else (1.0, [])
-        damage = int(round(_hit(spec, minutes, kind) * boost))
+            kind = _landed_kind(spec, minutes, crit_at)
+        landed = kind in ("hit", "crit")
+        boost = _boost(log, kind) if (state.get("attack") or {}).get("hp") else 1.0
+        bonus = bonus if landed else 0
+        damage = int(round(_hit(spec, minutes, kind, cap) * mult * boost)) + bonus
+        # VANGUARD (blessings.py): the boss can't answer this hit.
+        countered = blessings.raid_power(log)[1]
         events = list(state.get("events", []))
         events.append(
             {
@@ -1560,7 +2051,11 @@ def apply_to_new_log(log, now=None):
                 "head": head,
                 "cat": log.category_id,
                 "boost": boost,
-                **({"wishes": wished} if wished else {}),
+                **({"mult": mult} if mult != 1.0 else {}),
+                **({"cap": cap} if cap != MAX_HIT_MINUTES else {}),
+                **({"crit_at": crit_at} if crit_at != CRIT_MINUTES else {}),
+                **({"bonus": bonus} if bonus else {}),
+                **({"nocounter": True} if landed and not countered else {}),
             }
         )
         state["events"] = events
@@ -1581,9 +2076,10 @@ def apply_to_new_log(log, now=None):
             "max_hp": max_hp,
             "down": down,
             "payout": loot if down else 0,
-            "wishes": wished,
+            "shatter": bonus,
+            "vanguard": landed and not countered,
             # The boss strikes back at a hit that landed (attacks.py), unless
-            # a SHIELD or a VEIL stops it; inside a BLAZE it lands double.
+            # VANGUARD went in under its guard.
             "counter": (
                 _counter_landed(log, purchase, now)
                 if (state.get("attack") or {}).get("hp") and damage > 0 and not down
@@ -1598,23 +2094,24 @@ def _counter_landed(log, purchase, now):
     return attacks.counter_landed(log.user, purchase, log.id, now)
 
 
-def _boost(log, kind, now):
-    """(multiplier, [wishes]) for how much harder this log hits a raid: half
-    its buff's share of its BITS, a NOVA SHIELD up (attacks.py), ORION worn
-    (charms.hit_bonus), and the wishes (wishes.hit_power)."""
+def _boost(log, kind):
+    """How much harder this log hits a raid: half its buff's share of its
+    BITS, and VANGUARD's edge (blessings.py)."""
     from .economy import bits_for_minutes
-    from . import attacks, charms, wishes
 
     if kind not in ("hit", "crit"):
-        return 1.0, []
+        return 1.0
     base = bits_for_minutes(log.duration_minutes)
     boost = 1.0
     if base and log.bonus_bits:
         boost = min(BUFF_HIT_CAP, 1 + BUFF_HIT_SHARE * log.bonus_bits / base)
-    boost *= attacks.power_at(log.user, now)
-    boost *= charms.hit_bonus(log.user, now)
-    power, wished = wishes.hit_power(log, now, kind)
-    return round(boost * power, 3), wished
+    boost *= blessings.raid_power(log)[0]
+    return round(boost, 3)
+
+
+def _crit_at(log):
+    """The minutes this log needs for a critical (CHRONO SYNC lowers it)."""
+    return blessings.crit_minutes(log, CRIT_MINUTES)
 
 
 def _same_as_last_hit(state, log):
@@ -1669,15 +2166,21 @@ def on_log_edited(log, now=None):
         spec = RAIDS[_key(purchase.item_id)]
         e.setdefault("orig_min", e["min"])
         e.setdefault("orig_kind", e["kind"])
+        e.setdefault("orig_bonus", e.get("bonus", 0))
         minutes = min(log.duration_minutes, e["orig_min"])
         if e["orig_kind"] not in ("hit", "crit"):
             e["kind"] = e["orig_kind"]
         elif spec["trait"] == "armor" and minutes < 60:
             e["kind"] = "block"
         else:
-            e["kind"] = _landed_kind(spec, minutes)
+            e["kind"] = _landed_kind(spec, minutes, e.get("crit_at", CRIT_MINUTES))
+        # A shatter stands only for the minutes that earned it.
+        e["bonus"] = e["orig_bonus"] if minutes == e["orig_min"] and e["kind"] in ("hit", "crit") else 0
         e["min"] = log.duration_minutes
-        e["dmg"] = int(round(_hit(spec, minutes, e["kind"]) * e.get("boost", 1.0)))
+        e["dmg"] = (
+            int(round(_hit(spec, minutes, e["kind"], e.get("cap", MAX_HIT_MINUTES)) * e.get("mult", 1.0) * e.get("boost", 1.0)))
+            + e["bonus"]
+        )
         state["events"] = events
         purchase.state = state
         purchase.save(update_fields=["state"])
@@ -1704,8 +2207,8 @@ def _serialize_attack(purchase, now):
     done = raid_attacks(purchase, now)
     landed = {}
     if attack.get("hp"):
-        # What each blow really took: a SHIELD, a QUIET SKY or a BLAZE has a say
-        # (attacks.py). `parried` is true for a blow stopped any way.
+        # What each blow really took (attacks.py). `parried` is true for a
+        # blow that took nothing.
         from . import attacks
 
         prefix = f"{purchase.pk}:"

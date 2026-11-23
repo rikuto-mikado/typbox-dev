@@ -3,15 +3,35 @@
 // the S slots (roomPaint.ts).
 import { C, hash, S, type Art } from './roomPaint';
 
+/** Smooth value noise (0..1) on a `cell`-pixel lattice: soft, cloudy
+ *  patches instead of per-pixel speckle. */
+const soft = (x: number, y: number, cell: number) => {
+  const gx = Math.floor(x / cell);
+  const gy = Math.floor(y / cell);
+  const fx = (x - gx * cell) / cell;
+  const fy = (y - gy * cell) / cell;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = hash(gx, gy);
+  const b = hash(gx + 1, gy);
+  const c = hash(gx, gy + 1);
+  const d = hash(gx + 1, gy + 1);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+};
+
 export const SURFACES_ART: Record<string, Art> = {
   // ---------------------------------------------------------------- walls
+  // Brushed plaster: the deeper tone only ever shows through a light
+  // ordered dither (a quarter, at most half of the pixels), so the clouds
+  // stay soft at any contrast and never turn into blotches.
   wall_limewash: (p, { w, h }) => {
     p.rect(0, 0, w, h, S.a3);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        const r = hash(x >> 1, y) * 0.6 + hash(x >> 3, y >> 2) * 0.4;
-        if (r > 0.78) p.px(x, y, S.a);
-        else if (r < 0.14) p.px(x, y, '#ffffff');
+        const v = soft(x, y * 1.6, 16) * 0.75 + soft(x + 31, y + 7, 7) * 0.25;
+        const checker = (x + y) % 2 === 0;
+        const quarter = x % 2 === 0 && y % 2 === 0;
+        if (v > 0.7 ? checker : v > 0.56 && quarter) p.px(x, y, S.a);
       }
     }
   },
@@ -37,12 +57,14 @@ export const SURFACES_ART: Record<string, Art> = {
       p.rect(x, 0, 1, h, S.w3);
     }
   },
+  // Beadboard from top to bottom in one colour: tongue-and-groove boards,
+  // each groove a shade line with a lit bead beside it.
   wall_beadboard: (p, { w, h }) => {
-    p.rect(0, 0, w, h, C.wallBase);
-    const top = Math.floor(h * 0.45);
-    p.rect(0, top, w, h - top, S.a);
-    for (let x = 1; x < w; x += 3) p.rect(x, top + 2, 1, h - top - 2, S.a2);
-    p.rect(0, top, w, 2, S.a3);
+    p.rect(0, 0, w, h, S.a);
+    for (let x = 1; x < w; x += 4) {
+      p.rect(x, 0, 1, h, S.a2);
+      p.rect(x + 1, 0, 1, h, S.a3);
+    }
   },
   wall_waves: (p, { w, h }) => {
     p.rect(0, 0, w, h, C.wallBase);
@@ -57,19 +79,28 @@ export const SURFACES_ART: Record<string, Art> = {
   },
   wall_terrazzo: (p, { w, h }) => {
     p.rect(0, 0, w, h, '#ece7df');
-    const chips = ['#c46a4a', '#8fa98b', '#3d5a80', '#d4a017', '#a8a29e'];
+    const chips = ['#c98b74', '#9fb59b', '#7f93ad', '#d9b45a', '#b8b2ab'];
     for (let y = 0; y < h; y += 2) {
       for (let x = 0; x < w; x += 2) {
         const r = hash(x * 5, y * 3);
-        if (r > 0.72) p.rect(x, y, 1 + (r > 0.9 ? 1 : 0), 1, chips[Math.floor(hash(y, x) * chips.length)]);
+        if (r > 0.86) p.rect(x, y, 1 + (r > 0.96 ? 1 : 0), 1, chips[Math.floor(hash(y, x) * chips.length)]);
       }
     }
   },
+  // Painted panelling, one colour from the ceiling to the skirting: tall
+  // recessed panels drawn only in the paint's own shade and light (shadow
+  // on the top / left edge, light on the bottom / right), so the wall reads
+  // as a single, quietly textured surface.
   wall_two_tone: (p, { w, h }) => {
-    const mid = Math.floor(h * 0.55);
-    p.rect(0, 0, w, mid, C.wallBase);
-    p.rect(0, mid, w, h - mid, S.a);
-    p.rect(0, mid, w, 1, S.a3);
+    p.rect(0, 0, w, h, S.a);
+    const top = 3;
+    const bottom = h - 5;
+    for (let x = 2; x + 12 <= w; x += 16) {
+      p.rect(x, top, 12, 1, S.a2);
+      p.rect(x, top, 1, bottom - top, S.a2);
+      p.rect(x, bottom, 13, 1, S.a3);
+      p.rect(x + 12, top, 1, bottom - top, S.a3);
+    }
   },
   wall_leaves: (p, { w, h }) => {
     p.rect(0, 0, w, h, '#eef5ea');
@@ -96,7 +127,6 @@ export const SURFACES_ART: Record<string, Art> = {
     p.rect(0, 0, w, h, '#f6f1e3');
     for (let x = 0; x < w; x += 6) p.rect(x, 0, 1, h, S.w);
     for (let y = 0; y < h; y += 8) p.rect(0, y, w, 1, S.w);
-    for (let y = 0; y < h; y += 2) for (let x = 0; x < w; x += 3) if (hash(x, y) > 0.9) p.px(x, y, '#ebe3cc');
   },
   wall_concrete: (p, { w, h }) => {
     p.rect(0, 0, w, h, C.concrete);
@@ -204,7 +234,7 @@ export const SURFACES_ART: Record<string, Art> = {
     }
   },
   floor_mosaic: (p, { w, h }) => {
-    const tones = ['#e5e7eb', '#cbd5e1', '#94a3b8', '#bae6fd', '#e5e7eb'];
+    const tones = ['#e8edf2', '#dde4ec', '#cfd8e3', '#e2ebf5', '#e8edf2'];
     p.rect(0, 0, w, h, '#f8fafc');
     for (let y = 0; y < h; y += 3) for (let x = 0; x < w; x += 3) p.rect(x, y, 2, 2, tones[Math.floor(hash(x, y) * tones.length)]);
   },
@@ -213,12 +243,18 @@ export const SURFACES_ART: Record<string, Art> = {
     for (let x = 0; x < w; x += 2) p.rect(x, 0, 1, h, C.tatami2);
     for (let y = 0; y < h; y += 12) p.rect(0, y, w, 2, '#4a6b3a');
   },
+  // Deep pile: short tufts (a lit tip over a shaded root) scattered over
+  // the base colour, sparse enough to read as texture rather than static.
   floor_shag: (p, { w, h }) => {
     p.rect(0, 0, w, h, S.a);
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const r = hash(x, y);
-      if (r > 0.7) p.px(x, y, S.a3);
-      else if (r < 0.2) p.px(x, y, S.a2);
+    for (let y = 0; y < h - 1; y += 2) {
+      for (let x = (y >> 1) % 2; x < w; x += 2) {
+        const r = hash(x, y);
+        if (r > 0.72) {
+          p.px(x, y, S.a3);
+          p.px(x, y + 1, S.a2);
+        }
+      }
     }
   },
   floor_kilim: (p, { w, h }) => {

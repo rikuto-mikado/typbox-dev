@@ -357,16 +357,6 @@ export const BEDROOM_ART: Record<string, Art> = {
     p.rect(2, 5, 1, 1, C.white);
     p.rect(4, 3, 3, 1, C.sky2);
   },
-  stick_vacuum: (p) => {
-    p.rect(3, 0, 3, 2, C.ink3);
-    p.rect(4, 2, 1, 11, C.metal);
-    p.rect(2, 3, 4, 4, S.m);
-    p.rect(2, 3, 1, 4, S.m3);
-    p.rect(3, 4, 2, 2, S.m3);
-    p.rect(2, 13, 5, 2, C.ink3);
-    p.rect(2, 15, 6, 1, C.ink2);
-    p.px(7, 14, S.m);
-  },
   hug_pillow: (p) => {
     p.rect(1, 3, 14, 4, S.a);
     p.rect(0, 4, 16, 3, S.a);
@@ -428,17 +418,6 @@ export const BEDROOM_ART: Record<string, Art> = {
     p.rect(1, 4, 6, 1, C.paper2);
     p.px(0, 3, C.white);
     p.px(7, 3, C.white);
-  },
-  night_clutter: (p) => {
-    // tissues, glasses, a phone charging
-    p.rect(0, 4, 4, 4, C.sky);
-    p.rect(0, 4, 4, 1, '#bae6fd');
-    p.rect(1, 2, 2, 2, C.white);
-    p.rect(5, 6, 3, 2, C.ink2);
-    p.px(7, 6, C.leaf3);
-    p.rect(4, 5, 4, 1, C.ink);
-    p.px(5, 4, C.ink);
-    p.px(7, 4, C.ink);
   },
   shag_rug: (p) => {
     p.rect(1, 5, 22, 2, S.a);

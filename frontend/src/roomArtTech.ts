@@ -72,18 +72,6 @@ export const TECH_ART: Record<string, Art> = {
     p.px(4, 4, on ? C.leaf3 : C.ink3);
     p.rect(0, 7, 8, 1, S.m2);
   },
-  vr_stand: (p) => {
-    p.rect(1, 1, 6, 3, S.m);
-    p.rect(1, 1, 6, 1, S.m3);
-    p.rect(2, 2, 1, 1, C.indigo);
-    p.rect(5, 2, 1, 1, C.indigo);
-    p.rect(0, 2, 1, 2, C.ink2);
-    p.rect(7, 2, 1, 2, C.ink2);
-    p.rect(3, 4, 2, 10, C.ink2);
-    p.rect(1, 14, 6, 2, C.ink2);
-    p.rect(0, 8, 2, 3, S.m);
-    p.rect(6, 7, 2, 3, S.m);
-  },
   hex_lights: (p, { on, night }) => {
     const lit = on || night;
     const hexes: Array<[number, number, string, string]> = [

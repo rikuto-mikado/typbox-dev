@@ -118,6 +118,42 @@ export const StarterPacks = React.forwardRef<
   const price = packs[0]?.price ?? 0;
   const left = Math.max(0, price - balance);
   const fmt = (n: number) => n.toLocaleString('en-US');
+  const renderPack = (pack: StarterPack, size: string) => (
+    <article key={pack.id} className={`${size} p-2 border ${borderCol} flex flex-col gap-1.5`}>
+      {pictures[pack.id] && (
+        <img
+          src={pictures[pack.id]}
+          alt=""
+          className={`w-full aspect-[4/3] border ${borderCol}`}
+          style={{ imageRendering: 'pixelated' }}
+        />
+      )}
+      <div className="text-xs font-bold uppercase tracking-wider">{pack.name}</div>
+      <p className={`m-0 text-[10px] font-sans leading-snug ${textMuted}`}>{pack.line}</p>
+      <ul className="m-0 p-0 list-none grid grid-cols-8 sm:grid-cols-10 gap-0.5">
+        {pack.pieces.map((id) => {
+          const spec = byId[id];
+          return (
+            <li key={id} title={spec?.name} className={`aspect-square flex items-center justify-center border ${borderCol}`}>
+              {spec && (
+                <img
+                  src={thumbnail(spec)}
+                  alt={spec.name}
+                  className="w-full h-full object-contain p-0.5"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="mt-auto flex items-baseline justify-between gap-2 text-[10px] tabular-nums">
+        <span className="font-bold text-amber-400">{fmt(pack.price)} BITS</span>
+        <span className={textMuted}>{tf(t.bitsPackWorth, { n: fmt(pack.value) })}</span>
+      </div>
+      {buyButton(pack.id, pack.price)}
+    </article>
+  );
   return (
     <section
       ref={ref}
@@ -137,44 +173,14 @@ export const StarterPacks = React.forwardRef<
           </span>
         </div>
       </div>
-      <Strip borderCol={borderCol} textMuted={textMuted} label={t.bitsPacksTitle}>
-        {packs.map((pack) => (
-          <article key={pack.id} className={`w-64 sm:w-[22rem] shrink-0 snap-start p-2 border ${borderCol} flex flex-col gap-1.5`}>
-            {pictures[pack.id] && (
-              <img
-                src={pictures[pack.id]}
-                alt=""
-                className={`w-full aspect-[4/3] border ${borderCol}`}
-                style={{ imageRendering: 'pixelated' }}
-              />
-            )}
-            <div className="text-xs font-bold uppercase tracking-wider">{pack.name}</div>
-            <p className={`m-0 text-[10px] font-sans leading-snug ${textMuted}`}>{pack.line}</p>
-            <ul className="m-0 p-0 list-none grid grid-cols-8 sm:grid-cols-10 gap-0.5">
-              {pack.pieces.map((id) => {
-                const spec = byId[id];
-                return (
-                  <li key={id} title={spec?.name} className={`aspect-square flex items-center justify-center border ${borderCol}`}>
-                    {spec && (
-                      <img
-                        src={thumbnail(spec)}
-                        alt={spec.name}
-                        className="w-full h-full object-contain p-0.5"
-                        style={{ imageRendering: 'pixelated' }}
-                      />
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-            <div className="mt-auto flex items-baseline justify-between gap-2 text-[10px] tabular-nums">
-              <span className="font-bold text-amber-400">{fmt(pack.price)} BITS</span>
-              <span className={textMuted}>{tf(t.bitsPackWorth, { n: fmt(pack.value) })}</span>
-            </div>
-            {buyButton(pack.id, pack.price)}
-          </article>
-        ))}
-      </Strip>
+      {packs.length === 1 ? (
+        // A single pack sits centred at a readable width instead of in a scrolling strip.
+        <div className="flex justify-center">{renderPack(packs[0], 'w-full max-w-md')}</div>
+      ) : (
+        <Strip borderCol={borderCol} textMuted={textMuted} label={t.bitsPacksTitle}>
+          {packs.map((pack) => renderPack(pack, 'w-64 sm:w-[22rem] shrink-0 snap-start'))}
+        </Strip>
+      )}
     </section>
   );
 });

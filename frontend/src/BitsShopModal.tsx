@@ -1,8 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Bookmark, BookmarkCheck, Check, Home, Loader2, Zap, Lock, Play, Clock, Hourglass, ShieldCheck } from 'lucide-react';
-import { api, type BitsActiveBuff, type BitsBuff, type BitsShopState, type CharmId, type RoomState, type StarterPack, type StarWish } from './api';
-import { Glint, StarlightSky, StarWishes } from './StarlightSky';
+import { Bookmark, BookmarkCheck, Check, Home, Loader2, Zap, Lock, Play, Clock, Hourglass } from 'lucide-react';
+import { api, type BitsActiveBuff, type BitsBuff, type BitsShopState, type RoomState, type StarterPack } from './api';
 import { BITS_PER_HOUR, studyTimeFor } from './bits';
 import { BitShard, StudyTime } from './BitsBadge';
 import { lookOf } from './buffArt';
@@ -14,13 +13,8 @@ import { PackSplash, StarterPacks } from './StarterPacks';
 import { isDemo } from './demo';
 import { CategoryChips } from './CategoryChips';
 import { SegmentIndicator } from './SegmentIndicator';
-import { TradeTab } from './TradeTab';
-import { BlessingsPanel } from './Blessings';
-import { AstraCharm, AstraIcon, CharmPicker } from './AstraCharm';
-import { BankPanel } from './BankPanel';
+import { BLESSING_SLOTS, BlessingsPanel } from './Blessings';
 import { useNotify } from './notify';
-import { CHARM_ART } from './blessingArt';
-import { Pixel } from './ChallengePanel';
 
 // BITS // EXCHANGE, opened from the header balance (or MY ROOM): buffs and
 // the furniture lineup. Catalogs, prices, the running buff and the
@@ -34,9 +28,9 @@ const SPLASH_MS = 1700;
 const CRATE_SHAKE_MS = 1000;
 const BAR_CELLS = 20;
 
-export type ShopTab = 'buffs' | 'furniture' | 'challenges' | 'trade' | 'bank';
-/** The BUFFS tab's three views. */
-type BuffsView = 'shop' | 'blessings' | 'starlight';
+export type ShopTab = 'buffs' | 'furniture' | 'challenges';
+/** The BUFFS tab's two views. */
+export type BuffsView = 'shop' | 'blessings';
 
 interface BitsShopModalProps {
   /** Bumped on every opening: the page switches to `initialTab` each time. */
@@ -60,35 +54,6 @@ interface BitsShopModalProps {
 type Splash =
   | { kind: 'buff'; itemId: string; name: string; crate?: boolean }
   | { kind: 'piece'; spec: FurnitureSpec };
-
-// FALLING STAR's new pieces stay veiled in the FURNITURE tab until tapped:
-// { piece id: when its group's lineup turns over (ISO) }. A veil ends when it
-// is lifted, when that group's lineup changes on its own (daily, every 2 days,
-// weekly), or when the piece is no longer on show, so a turnover never leaves
-// a stray veil on the next lineup. Kept on this device.
-const VEIL_KEY = 'typbox_shop_veils';
-const GRANT_MS = 10_000;
-
-const readVeils = (): Record<string, string> => {
-  try {
-    const raw = JSON.parse(localStorage.getItem(VEIL_KEY) ?? '{}');
-    if (!raw || typeof raw !== 'object') return {};
-    const now = Date.now();
-    return Object.fromEntries(
-      Object.entries(raw).filter(([, until]) => typeof until === 'string' && Date.parse(until) > now)
-    ) as Record<string, string>;
-  } catch {
-    return {};
-  }
-};
-
-const writeVeils = (veils: Record<string, string>) => {
-  try {
-    localStorage.setItem(VEIL_KEY, JSON.stringify(veils));
-  } catch {
-    // Storage can be off: the veils still work for this visit.
-  }
-};
 
 const formatLeft = (ms: number): string => {
   const mins = Math.max(0, Math.round(ms / 60000));
@@ -155,13 +120,12 @@ const ContractDays: React.FC<{
 
 const ActiveBuffCard: React.FC<{
   buff: BitsActiveBuff;
-  guardOn: boolean;
   isDark: boolean;
   borderCol: string;
   textMuted: string;
   /** Cancels the buff (two taps: arm, then confirm, like BUY). */
   onCancel: () => Promise<void>;
-}> = ({ buff, guardOn, isDark, borderCol, textMuted, onCancel }) => {
+}> = ({ buff, isDark, borderCol, textMuted, onCancel }) => {
   const { t } = useI18n();
   const [armed, setArmed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -193,6 +157,8 @@ const ActiveBuffCard: React.FC<{
   const look = lookOf(buff.item_id);
   const ink = isDark ? look.accent : look.ink;
   const contract = buff.contract ?? null;
+  // A stake that a cancel forfeits: IRON CONTRACT, ONE-SHOT CONTRACT.
+  const forfeits = Boolean(contract || buff.no_refund);
   const byMinutes = buff.total_minutes !== null && buff.remaining_minutes !== null;
   const total = byMinutes ? buff.total_minutes! : buff.total_uses ?? 1;
   const left = byMinutes ? buff.remaining_minutes! : buff.remaining_uses ?? 0;
@@ -216,12 +182,6 @@ const ActiveBuffCard: React.FC<{
             {tf(t.bitsExpiresIn, { t: formatLeft(new Date(buff.expires_at).getTime() - now) })}
           </span>
         </div>
-        {buff.guardable && (buff.guarded || guardOn) && (
-          <div className={`flex items-center gap-1 text-[9px] font-bold uppercase tracking-wider ${buff.guarded ? textMuted : 'text-amber-400'}`}>
-            <Glint className="w-2.5 h-2.5" />
-            {buff.guarded ? t.starlightBuffUsed : t.starlightBuffOn}
-          </div>
-        )}
         {contract ? (
           <ContractDays contract={contract} accent={look.accent} borderCol={borderCol} textMuted={textMuted} />
         ) : (
@@ -272,7 +232,7 @@ const ActiveBuffCard: React.FC<{
       {buff.refund !== undefined && (
         <div className={`flex flex-wrap items-center justify-between gap-2 pt-2 border-t ${borderCol}`}>
           <span className={`text-[9px] font-sans leading-relaxed max-w-[44ch] ${textMuted}`}>
-            {contract ? t.bitsContractCancelHint : tf(t.bitsCancelHint, { n: fmt(refund) })}
+            {forfeits ? t.bitsContractCancelHint : tf(t.bitsCancelHint, { n: fmt(refund) })}
           </span>
           <button
             type="button"
@@ -285,7 +245,7 @@ const ActiveBuffCard: React.FC<{
             {cancelling ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin mx-auto" />
             ) : armed ? (
-              contract ? t.bitsContractForfeit : tf(t.bitsCancelConfirm, { n: fmt(refund) })
+              forfeits ? t.bitsContractForfeit : tf(t.bitsCancelConfirm, { n: fmt(refund) })
             ) : (
               t.bitsCancelBuff
             )}
@@ -382,14 +342,7 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
   const notify = useNotify();
   const [tab, setTab] = useState<ShopTab>(initialTab);
   const [buffsView, setBuffsView] = useState<BuffsView>(initialBoostsView);
-  // FALLING STAR: until when the "go to FURNITURE" card shows, and the pieces
-  // the wish dealt in, veiled until tapped (see VEIL_KEY).
-  const [granted, setGranted] = useState<number | null>(null);
-  const [grantedUse, setGrantedUse] = useState<StarWish | null>(null);
-  const [veils, setVeils] = useState<Record<string, string>>(readVeils);
-  const [lifting, setLifting] = useState<string | null>(null);
   const [state, setState] = useState<BitsShopState | null>(null);
-  const [wishArmed, setWishArmed] = useState<string | null>(null);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [packSplash, setPackSplash] = useState<StarterPack | null>(null);
   const [packPulse, setPackPulse] = useState(false);
@@ -459,14 +412,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
   // Keeps the lineup countdowns moving while the shop is open, and fetches
   // the next lineup as soon as one of its groups turns over.
   const lineupResetsAt = room?.weekly.resets_at;
-  // The crate changes on a clock: fetch the new one if the shop is left open.
-  const crateTurnsAtRaw = state?.starlight?.crate_turns_at;
-  const crateHasTurned = Boolean(crateTurnsAtRaw) && now >= new Date(crateTurnsAtRaw as string).getTime();
-  useEffect(() => {
-    if (!crateHasTurned) return;
-    api.bits.get().then(setState).catch(() => {});
-  }, [crateHasTurned]);
-
   useEffect(() => {
     const tick = window.setInterval(() => setNow(Date.now()), 30_000);
     let turnover: number | undefined;
@@ -524,85 +469,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
     } catch (err: unknown) {
       notify('error', t.notifyFailed, (err as Error).message || t.bitsCancelFailed);
     }
-  };
-
-  const handleWishPiece = async (itemId: string) => {
-    if (wishArmed !== itemId) {
-      setWishArmed(itemId);
-      window.setTimeout(() => setWishArmed((cur) => (cur === itemId ? null : cur)), CONFIRM_WINDOW_MS);
-      return;
-    }
-    setWishArmed(null);
-    try {
-      const next = await api.bits.starlight('festival', itemId);
-      setState(next);
-      onPurchased(next);
-      setRoom(await api.room.get());
-    } catch (err: unknown) {
-      notify('error', t.notifyFailed, (err as Error).message || t.starWishFailed);
-    }
-  };
-  const wearCharm = async (id: CharmId | null) => {
-    const next = await api.bits.wearCharm(id);
-    setState(next);
-    onPurchased(next);
-  };
-
-  const handleWish = async (use: StarWish) => {
-    const before = room?.weekly;
-    try {
-      const next = await api.bits.starlight(use);
-      setState(next);
-      onPurchased(next);
-      if (use !== 'reroll' && use !== 'scatter') return;
-      const fresh = await api.room.get();
-      setRoom(fresh);
-      // Veil what the wish dealt in: each new piece until its group turns over.
-      const dealt: Record<string, string> = {};
-      for (const group of fresh.weekly.groups ?? []) {
-        if (group.every_days === 0) continue;
-        const was = new Set(before?.groups?.find((g) => g.tier === group.tier && g.every_days === group.every_days)?.items ?? []);
-        for (const id of group.items) if (!was.has(id)) dealt[id] = group.resets_at;
-      }
-      const onShow = new Set(fresh.weekly.items);
-      setVeils((prev) => {
-        const kept = Object.fromEntries(Object.entries(prev).filter(([id, until]) => onShow.has(id) && Date.parse(until) > Date.now()));
-        const merged = { ...kept, ...dealt };
-        writeVeils(merged);
-        return merged;
-      });
-      setGranted(Date.now() + GRANT_MS);
-      setGrantedUse(use);
-    } catch (err: unknown) {
-      notify('error', t.notifyFailed, (err as Error).message || t.starWishFailed);
-    }
-  };
-
-  // The "go to FURNITURE" card shows for GRANT_MS after the wish.
-  useEffect(() => {
-    if (granted === null) return;
-    const id = window.setTimeout(() => setGranted(null), Math.max(0, granted - Date.now()));
-    return () => window.clearTimeout(id);
-  }, [granted]);
-
-  const goToNewLineup = () => {
-    setGranted(null);
-    setTab('furniture');
-    window.scrollTo({ top: 0 });
-  };
-
-  /** Lifts a veil: a short reveal, then the piece is shown for good. */
-  const liftVeil = (id: string) => {
-    setLifting(id);
-    window.setTimeout(() => {
-      setVeils((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        writeVeils(next);
-        return next;
-      });
-      setLifting((cur) => (cur === id ? null : cur));
-    }, 420);
   };
 
   const handleForfeitChallenge = async () => {
@@ -746,12 +612,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
   };
 
   // Each buff cools down on its own timer; the others stay on sale meanwhile.
-  // The crate on the shelf, while what the stars saw in it still holds.
-  const crateTurnsAt = state?.starlight?.crate_turns_at ? new Date(state.starlight.crate_turns_at).getTime() : 0;
-  const omenBuff =
-    state?.starlight?.omen_id && now < crateTurnsAt
-      ? state.buffs.find((b) => b.item_id === state.starlight?.omen_id) ?? null
-      : null;
   const cooldownLeft = (itemId: string) => {
     const until = state?.buff_cooldowns?.[itemId];
     return until ? new Date(until).getTime() - now : 0;
@@ -818,8 +678,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
     const held = reserve === id;
     // Integer zoom keeps the sprite's pixels square.
     const zoom = Math.max(1, Math.min(4, Math.floor(72 / (Math.max(spec.w, spec.h) * 8))));
-    // Dealt in by a FALLING STAR and not looked at yet.
-    const veiled = Boolean(veils[id]) && Date.parse(veils[id]) > now && Boolean(room.weekly.items.includes(id));
     return (
       <div
         key={id}
@@ -827,18 +685,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
           held ? 'border-sky-500/70' : featured ? 'border-amber-500/70 shop-featured' : borderCol
         }`}
       >
-        {veiled && (
-          <button
-            type="button"
-            onClick={() => liftVeil(id)}
-            className={`shop-veil absolute inset-0 z-10 flex flex-col items-center justify-center gap-1.5 cursor-pointer ${lifting === id ? 'shop-veil-lift' : ''}`}
-            aria-label={t.veilReveal}
-          >
-            <span className="shop-veil-mark text-3xl font-bold leading-none">?</span>
-            <span className="text-[9px] font-bold uppercase tracking-[0.25em] text-indigo-100">{t.veilNew}</span>
-            <span className="text-[9px] uppercase tracking-wider text-indigo-200/70">{t.veilTap}</span>
-          </button>
-        )}
         {/* A little stage: back wall, floor line, the piece standing on it. */}
         <div
           className={`relative h-24 flex items-end justify-center border ${borderCol} overflow-hidden`}
@@ -898,18 +744,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
         ) : (
           buyButton(id, spec.price, owned > 0 ? t.bitsOwned : null)
         )}
-        {!locked && spec.tier === 5 && owned === 0 && (state?.starlight?.stars ?? 0) >= (state?.starlight?.uses?.festival ?? 5) && (
-          <button
-            type="button"
-            onClick={() => handleWishPiece(id)}
-            className="py-1 border border-amber-300/40 text-amber-300 text-[10px] uppercase tracking-wider cursor-pointer hover:border-amber-300"
-          >
-            {tf(wishArmed === id ? t.bitsWishConfirm : t.bitsWishPiece, { n: state?.starlight?.uses?.festival ?? 5 })}
-            {state?.starlight?.guard_on && state.starlight.stars - (state.starlight.uses?.festival ?? 5) < state.starlight.cost && (
-              <span className="block normal-case tracking-normal text-[9px] font-bold">{t.starWishStopsGuard}</span>
-            )}
-          </button>
-        )}
         {/* Older servers (one weekly lineup, no groups) have no reserve. */}
         {!locked && owned === 0 && lineup?.groups && spec.tier !== 5 && reserveButton(id)}
       </div>
@@ -947,15 +781,13 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
             <div className={`text-[10px] ${textMuted}`}>{tf(t.bitsRate, { n: BITS_PER_HOUR })}</div>
           </div>
 
-          <div className={`relative grid grid-cols-5 border-l border-t ${borderCol} text-[9px] sm:text-[10px] uppercase sm:tracking-wider`} role="tablist">
+          <div className={`relative grid grid-cols-3 border-l border-t ${borderCol} text-[9px] sm:text-[10px] uppercase sm:tracking-wider`} role="tablist">
             <SegmentIndicator activeKey={tab} colorClass="bg-amber-500/10" />
             {(
               [
                 ['buffs', t.bitsTabBuffs],
                 ['challenges', t.chTab],
                 ['furniture', t.bitsTabFurniture],
-                ['trade', t.tradeTab],
-                ['bank', t.bankTab],
               ] as Array<[ShopTab, string]>
             ).map(([id, label]) => (
               <button
@@ -1048,45 +880,8 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
             </div>
           )}
 
-          {tab === 'trade' && (
-            <TradeTab
-              balance={balance}
-              isDark={isDark}
-              onShop={(next) => {
-                setState(next);
-                onPurchased(next);
-              }}
-              borderCol={borderCol}
-              textMuted={textMuted}
-            />
-          )}
-
-          {tab === 'bank' && state?.bank && (
-            <BankPanel
-              bank={state.bank}
-              balance={balance}
-              demo={isDemo()}
-              isDark={isDark}
-              onBank={async (body) => {
-                const next = await api.bits.bank(body);
-                setState(next);
-                onPurchased(next);
-              }}
-              borderCol={borderCol}
-              textMuted={textMuted}
-            />
-          )}
-
           {tab === 'challenges' && (
             <>
-              {/* A charm's SHIELD standing between you and the boss. */}
-              {state?.defense?.shield && (
-                <div className="p-2 border border-sky-300/60 bg-sky-300/5 text-sky-300 text-[10px] font-bold uppercase tracking-wider flex items-center gap-2">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  {tf(t.defShield, { t: new Date(state.defense.shield.until).toLocaleString() })}
-                  {state.defense.shield.power > 1 ? tf(t.vitShieldPower, { p: state.defense.shield.power }) : ''}
-                </div>
-              )}
               <ChallengesTab
                 state={state}
                 loadError={loadError}
@@ -1104,16 +899,22 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
           {tab === 'buffs' && (
             <>
               {/* What is on now, one slot each, and each slot is the tab for its own
-                  view: the buff shop, the blessings, the starlight. */}
+                  view: the buff shop and the blessings. */}
               {state && (
                 <section className="space-y-1.5" aria-label={t.buffsNowOn}>
                   <div className={`text-[10px] uppercase tracking-wider ${textMuted}`}>{t.buffsNowOn}</div>
-                  <div className={`grid grid-cols-3 border-l border-t ${borderCol}`} role="tablist" aria-label={t.bitsTabBuffs}>
+                  <div className={`grid grid-cols-2 border-l border-t ${borderCol}`} role="tablist" aria-label={t.bitsTabBuffs}>
                     {(() => {
-                      const worn = state.blessings?.items.find((b) => b.id === state.blessings?.worn);
+                      const blessingItems = state.blessings?.items ?? [];
+                      const bound = blessingItems.filter((b) => b.open && b.category);
+                      // One light per blessing, in the rack's order: its
+                      // category's colour when bound, dim otherwise.
+                      const lights = Array.from({ length: BLESSING_SLOTS }, (_, i) => {
+                        const b = blessingItems[i];
+                        return b?.open && b.category ? b.category.color : null;
+                      });
                       const buff = state.active_buff;
-                      const stars = state.starlight;
-                      const slots: Array<{ view: BuffsView; label: string; art: React.ReactNode; value: string; sub: string; lit: boolean }> = [
+                      const slots: Array<{ view: BuffsView; label: string; art: React.ReactNode; value: string; sub: React.ReactNode; lit: boolean }> = [
                         {
                           view: 'shop',
                           label: t.nowBuff,
@@ -1125,27 +926,26 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                         {
                           view: 'blessings',
                           label: t.nowBlessing,
-                          art: worn && CHARM_ART[worn.id] ? <Pixel art={CHARM_ART[worn.id]} className="w-7 h-7" /> : <span className={`w-7 h-7 border border-dashed ${borderCol}`} />,
-                          value: worn?.name ?? t.nowNone,
-                          sub: worn ? (state.blessings?.attunement ?? 100) < 100 ? tf(t.blessingAttuned, { n: state.blessings?.attunement ?? 100 }) : worn.effect : '',
-                          lit: Boolean(worn),
-                        },
-                        {
-                          view: 'starlight',
-                          label: t.nowStars,
-                          // Nothing worn: an empty socket, like the buff's and the blessing's.
-                          art:
-                            stars && stars.worn !== false ? (
-                              <AstraIcon starlight={stars} className="w-8 h-8" />
-                            ) : (
-                              <span className={`w-7 h-7 border border-dashed ${borderCol}`} />
-                            ),
-                          value:
-                            stars && stars.worn !== false
-                              ? `${stars.charms?.charms.find((c) => c.id === stars.charm)?.name ?? ''} ${tf(t.nowStarsLine, { a: stars.stars, b: stars.max })}`.trim()
-                              : t.nowNone,
-                          sub: stars && stars.worn !== false && stars.guard_on ? t.nowGuardOn : '',
-                          lit: Boolean(stars && stars.worn !== false && stars.stars > 0),
+                          art: (
+                            <span className="grid grid-cols-4 gap-[3px]">
+                              {lights.map((c, i) => (
+                                <span
+                                  key={i}
+                                  className={`w-1.5 h-1.5 ${c ? '' : 'bg-zinc-700/70'}`}
+                                  style={c ? { background: c, boxShadow: `0 0 4px ${c}` } : undefined}
+                                />
+                              ))}
+                            </span>
+                          ),
+                          value: tf(t.nowBlessingsBound, { n: bound.length, max: BLESSING_SLOTS }),
+                          sub: (
+                            <span className="flex items-center gap-0.5 h-full" title={bound.map((b) => `${b.name} [${b.category!.code}]`).join(', ')}>
+                              {lights.map((c, i) => (
+                                <span key={i} className={`flex-1 h-1 ${c ? '' : 'bg-current opacity-20'}`} style={c ? { background: c } : undefined} />
+                              ))}
+                            </span>
+                          ),
+                          lit: bound.length > 0,
                         },
                       ];
                       return slots.map((slot) => (
@@ -1163,7 +963,7 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                           <span className="hidden sm:flex shrink-0 w-9 h-9 items-center justify-center bg-zinc-950" aria-hidden>
                             {slot.art}
                           </span>
-                          <span className="min-w-0">
+                          <span className="min-w-0 flex-1">
                             <span className={`block text-[9px] uppercase tracking-[0.14em] ${textMuted}`}>{slot.label}</span>
                             <span className={`block text-[11px] font-bold truncate ${slot.lit ? 'text-amber-400' : textMuted}`}>{slot.value}</span>
                             <span className={`block text-[9px] uppercase tracking-wider truncate h-3.5 ${textMuted}`}>{slot.sub}</span>
@@ -1178,65 +978,22 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
               {buffsView === 'blessings' && state?.blessings && (
                 <BlessingsPanel
                   blessings={state.blessings}
-                  balance={balance}
+                  categories={categories}
                   demo={isDemo()}
-                  onWear={async (id) => {
-                    const next = await api.bits.wearBlessing(id);
+                  now={now}
+                  onBind={async (id, category) => {
+                    const next = await api.bits.bindBlessing(id, category);
                     setState(next);
                     onPurchased(next);
                   }}
-                  now={now}
-                  onUnlock={async (id) => {
-                    const next = await api.bits.unlockBlessing(id);
+                  onUnbind={async (id) => {
+                    const next = await api.bits.unbindBlessing(id);
                     setState(next);
                     onPurchased(next);
                   }}
                   borderCol={borderCol}
                   textMuted={textMuted}
                 />
-              )}
-
-              {buffsView === 'starlight' && state?.starlight && (
-                <div className="space-y-1.5">
-                  {/* ASTRA, the charm the stars build, beside the sky they light. */}
-                  <div className="grid gap-2 sm:grid-cols-[11rem_minmax(0,1fr)] sm:h-[264px] items-stretch">
-                    <AstraCharm
-                      starlight={state.starlight}
-                      now={now}
-                      demo={isDemo()}
-                      onWear={wearCharm}
-                      borderCol={borderCol}
-                      textMuted={textMuted}
-                    />
-                    <StarlightSky starlight={state.starlight} />
-                  </div>
-                  <p className={`text-[10px] font-sans ${textMuted}`}>{t.starlightHint}</p>
-                  <CharmPicker
-                    starlight={state.starlight}
-                    balance={balance}
-                    demo={isDemo()}
-                    onWear={wearCharm}
-                    now={now}
-                    onUnlock={async (id) => {
-                      const next = await api.bits.unlockCharm(id);
-                      setState(next);
-                      onPurchased(next);
-                    }}
-                    borderCol={borderCol}
-                    textMuted={textMuted}
-                  />
-                  <StarWishes
-                    starlight={state.starlight}
-                    now={now}
-                    formatLeft={formatLeft}
-                    onWish={handleWish}
-                    granted={granted}
-                    grantedUse={grantedUse}
-                    grantMs={GRANT_MS}
-                    pieceName={(id) => furnitureById.get(id)?.name ?? id}
-                    onGo={goToNewLineup}
-                  />
-                </div>
               )}
 
               {buffsView === 'shop' && (
@@ -1247,7 +1004,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                 {state?.active_buff ? (
                   <ActiveBuffCard
                     buff={state.active_buff}
-                    guardOn={state.starlight?.guard_on ?? false}
                     isDark={isDark}
                     borderCol={borderCol}
                     textMuted={textMuted}
@@ -1290,6 +1046,10 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                           ? t.bitsStatNight
                           : buff.window === 'morning'
                           ? t.bitsStatMorning
+                          : buff.window === 'midday'
+                          ? t.bitsStatMidday
+                          : buff.window === 'evening'
+                          ? t.bitsStatEvening
                           : buff.window === 'weekend'
                           ? t.bitsStatWeekendOnly
                           : buff.window === 'weather'
@@ -1329,7 +1089,14 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                               <div className="text-[10px] font-bold mt-0.5" style={{ color: ink }}>
                                 {buff.tagline}
                               </div>
-                              {windowLabel && <div className={`text-[9px] mt-0.5 ${textMuted}`}>{windowLabel}</div>}
+                              {(windowLabel || buff.no_refund) && (
+                                <div className={`flex flex-wrap items-center gap-x-1.5 text-[9px] mt-0.5 ${textMuted}`}>
+                                  {windowLabel && <span>{windowLabel}</span>}
+                                  {buff.no_refund && (
+                                    <span className="px-1 border border-rose-500/50 text-rose-400 font-bold tracking-wider">{t.bitsNoRefundBadge}</span>
+                                  )}
+                                </div>
+                              )}
                             </div>
                           </div>
                           <p className={`text-[10px] font-sans leading-relaxed ${textMuted}`}>{buff.detail}</p>
@@ -1347,11 +1114,6 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                           {buff.cooldown_hours != null && (
                             <div className={`text-[9px] uppercase tracking-wider tabular-nums ${textMuted}`}>{tf(t.bitsCooldownAfter, { t: restLength(buff.cooldown_hours) })}</div>
                           )}
-                          {buff.odds && omenBuff?.cooldown_hours != null && (
-                            <div className={`text-[9px] uppercase tracking-wider tabular-nums ${textMuted}`}>
-                              {tf(t.bitsOmenRests, { name: omenBuff.name, t: restLength(omenBuff.cooldown_hours) })}
-                            </div>
-                          )}
                           {buff.break_even && (
                             <div className="text-[9px] font-bold uppercase tracking-wider tabular-nums">
                               {tf(t.bitsBreakEven, { x: buff.break_even })}
@@ -1362,19 +1124,7 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                               {tf(t.bitsPayback, { x: (buff.max_bonus / buff.price).toFixed(2) })}
                             </div>
                           ) : null}
-                          {buff.odds && omenBuff && (
-                            <div className="flex items-center gap-2 p-2 border border-amber-300/60 bg-amber-300/10">
-                              <BuffIcon itemId={omenBuff.item_id} className="star-omen-reveal w-9 h-9 shrink-0" />
-                              <div className="min-w-0">
-                                <div className="text-[8px] uppercase tracking-wider text-amber-300">{t.bitsOmenSaw}</div>
-                                <div className="text-xs font-bold uppercase tracking-wider text-amber-200">{omenBuff.name}</div>
-                                <div className={`text-[8px] uppercase tracking-wider tabular-nums ${textMuted}`}>
-                                  {tf(t.starWishChangesIn, { t: formatLeft(crateTurnsAt - now) })}
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                          {buff.odds && !omenBuff && (
+                          {buff.odds && (
                             <div className="space-y-1">
                               <div className={`text-[8px] uppercase tracking-wider ${textMuted}`}>{t.bitsCrateOdds}</div>
                               <div className="grid grid-cols-3 gap-1">

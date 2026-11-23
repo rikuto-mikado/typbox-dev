@@ -8,22 +8,16 @@ wallet: what they land is kept in the raid's BitPurchase.struck and comes off
 the loot when the boss goes down (challenges._down_loot), never below the
 stake. An escaped boss keeps the stake and takes nothing more.
 
-A SHIELD is the worn charm's insurance (charms.py): when a blow would land
-and the charm has been worn ATTUNE_HOURS and holds its shield's cost in
-stars, the stars are spent and no blow lands for the shield's hours. Raised
-once per blow (the spend is keyed), kept in UserProfile.shields.
+A hit that carried a VANGUARD blessing (blessings.py) draws no counter: its
+event is marked `nocounter` when it lands.
 
-The wishes (wishes.py) have their say before a SHIELD rises: a QUIET SKY
-stops the next attack, a VEIL the next counters, inside a BLAZE every
-counter lands double and inside a QUARRY half.
-
-Nothing here is stored but the shields: what the raids have taken is replayed
-from their attacks and hits each time, so a deleted or edited log, a reset or
-an import all come out the same. Raids that fight this way carry
-state['attack']['hp'] (the name is from when blows took HP first).
+Nothing here is stored: what the raids have taken is replayed from their
+attacks and hits each time, so a deleted or edited log, a reset or an import
+all come out the same. Raids that fight this way carry state['attack']['hp']
+(the name is from when blows took HP first).
 """
 
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from django.db import transaction
 from django.utils import timezone
@@ -51,33 +45,12 @@ def replayed_raids(user):
     ]
 
 
-def shields(profile):
-    out = []
-    for s in (profile.shields if profile else []) or []:
-        if not isinstance(s, dict) or s.get("kind"):
-            continue  # a wish's (wishes.py)
-        start, until = _parse(s.get("from")), _parse(s.get("until"))
-        if start and until:
-            out.append({**s, "from": start, "until": until})
-    return out
-
-
-def _shielded(windows, moment):
-    return next((w for w in windows if w["from"] <= moment < w["until"]), None)
-
-
-def replay(user, now=None, commit=False, profile=None):
+def replay(user, now=None):
     """Runs the raids' blows up to `now`. Returns {'struck': {purchase id:
-    BITS}, 'events': [...] (the last ones), 'shields': [...], 'charges':
-    {'hush': n, 'veil': n} still waiting, 'landed': {blow key: BITS}}. With `commit`,
-    a SHIELD due on a blow is raised for real (stars spent, window saved):
-    the caller holds the profile lock."""
-    from . import challenges, wishes
+    BITS}, 'events': [...] (the last ones), 'landed': {blow key: BITS}}."""
+    from . import challenges
 
     now = now or timezone.now()
-    profile = profile or UserProfile.objects.filter(user=user).first()
-    windows = shields(profile)
-    hushes, veils = wishes.charges(profile, "hush"), wishes.charges(profile, "veil")
     blows = []
     for p in replayed_raids(user):
         upto = min(now, p.expires_at) if p.expires_at else now
@@ -91,78 +64,32 @@ def replay(user, now=None, commit=False, profile=None):
         for e in landed if counter else []:
             moment = _parse(e.get("at"))
             if moment and moment <= upto:
-                blows.append((moment, p, counter, True, f"c{e.get('log')}"))
+                # VANGUARD: the hit went in under its guard.
+                dmg = 0 if e.get("nocounter") else counter
+                blows.append((moment, p, dmg, True, f"c{e.get('log')}"))
     struck = {}
     events = []
     landed_by = {}
     for moment, purchase, dmg, is_counter, key in sorted(blows, key=lambda b: b[0]):
         kind = "counter" if is_counter else "attack"
-        window = _shielded(windows, moment)
-        if window is None:
-            charge = next((c for c in (veils if is_counter else hushes) if c[0] <= moment and c[1] > 0), None)
-            if charge is not None:
-                charge[1] -= 1
-                events.append({"at": moment, "kind": "veiled" if is_counter else "hushed", "of": kind, "bits": 0, "dmg": dmg, "name": purchase.item_id})
-                landed_by[f"{purchase.pk}:{key}"] = 0
-                continue
-        if is_counter and wishes.within(profile, "blaze", moment):
-            dmg *= wishes.BLAZE_COUNTER
-        if is_counter and wishes.within(profile, "quarry", moment):
-            dmg = int(dmg * wishes.QUARRY_COUNTER)
-        if window is None and commit and profile is not None:
-            window = _raise_shield(profile, f"shield:{purchase.pk}:{key}", moment, now)
-            if window:
-                windows.append(window)
-        if window is not None:
-            events.append({"at": moment, "kind": "shielded", "of": kind, "bits": 0, "dmg": dmg, "name": purchase.item_id})
-            landed_by[f"{purchase.pk}:{key}"] = 0
+        landed_by[f"{purchase.pk}:{key}"] = dmg
+        if not dmg:
+            events.append({"at": moment, "kind": "negated", "of": kind, "bits": 0, "dmg": 0, "name": purchase.item_id})
             continue
         struck[purchase.pk] = struck.get(purchase.pk, 0) + dmg
-        landed_by[f"{purchase.pk}:{key}"] = dmg
         events.append({"at": moment, "kind": kind, "bits": dmg, "dmg": dmg, "name": purchase.item_id})
-    return {
-        "struck": struck,
-        "events": events[-16:],
-        "shields": windows,
-        "charges": {
-            "hush": sum(c[1] for c in hushes if c[1] > 0),
-            "veil": sum(c[1] for c in veils if c[1] > 0),
-        },
-        "landed": landed_by,
-    }
-
-
-def _raise_shield(profile, key, moment, now):
-    from . import charms
-
-    charm = charms.worn_at(profile, moment)
-    if not charm or not charms.attuned(profile, charm, moment):
-        return None
-    spec = charms.CHARMS[charm]["shield"]
-    if spec is None or not charms.take_stars(profile, charm, spec["cost"], now, key=key):
-        return None
-    window = {
-        "from": moment.isoformat(),
-        "until": (moment + timedelta(hours=spec["hours"])).isoformat(),
-        "charm": charm,
-        "key": key,
-        "power": spec["power"],
-    }
-    profile.shields = [*(profile.shields or []), window][-200:]
-    profile.save(update_fields=["shields"])
-    return {**window, "from": moment, "until": moment + timedelta(hours=spec["hours"])}
+    return {"struck": struck, "events": events[-16:], "landed": landed_by}
 
 
 def sync(user, now=None):
-    """Brings what the raids have taken off their bounties up to date
-    (raising any SHIELD due on the way)."""
+    """Brings what the raids have taken off their bounties up to date."""
     now = now or timezone.now()
     with transaction.atomic():
-        profile, _ = UserProfile.objects.select_for_update().get_or_create(user=user)
+        UserProfile.objects.select_for_update().get_or_create(user=user)
         raids = replayed_raids(user)
         if not raids:
             return
-        result = replay(user, now, commit=True, profile=profile)
+        result = replay(user, now)
         for p in raids:
             struck = result["struck"].get(p.pk, 0)
             if struck != p.struck:
@@ -171,30 +98,13 @@ def sync(user, now=None):
 
 
 def counter_landed(user, purchase, log_id, now):
-    """BITS the counter to this log took, after a sync (a SHIELD, VEIL or
-    BLAZE has had its say)."""
+    """BITS the counter to this log took off the bounty, after a sync."""
     sync(user, now)
     return replay(user, now)["landed"].get(f"{purchase.pk}:c{log_id}", 0)
 
 
-def power_at(user, moment, profile=None):
-    """The raid damage multiplier of a SHIELD up at `moment` (NOVA's)."""
-    profile = profile or UserProfile.objects.filter(user=user).first()
-    window = _shielded(shields(profile), moment)
-    return float(window.get("power") or 1.0) if window else 1.0
-
-
 def serialize(user, now=None):
-    """The SHIELD up now, if any, and the last blows and what stopped them."""
+    """The last blows the raids dealt."""
     now = now or timezone.now()
-    profile = UserProfile.objects.filter(user=user).first()
-    result = replay(user, now, profile=profile)
-    window = _shielded(result["shields"], now)
-    return {
-        "shield": (
-            {"until": window["until"].isoformat(), "charm": window.get("charm"), "power": window.get("power", 1.0)}
-            if window
-            else None
-        ),
-        "events": [{**e, "at": e["at"].isoformat()} for e in reversed(result["events"])],
-    }
+    result = replay(user, now)
+    return {"events": [{**e, "at": e["at"].isoformat()} for e in reversed(result["events"])]}

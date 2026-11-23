@@ -24,13 +24,13 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.views import TokenObtainPairView
 
-from . import bank, blessings, challenges, charms, festival_pass, trade
+from . import blessings, challenges, festival_pass
 from .backup import (
     MAX_IMPORTED_PURCHASES,
-    MAX_IMPORTED_TRADES,
     export_economy,
     log_blessing,
     log_bonus,
+    log_via_timer,
     restore_economy,
 )
 from .economy import (
@@ -44,9 +44,6 @@ from .economy import (
     return_buff_draw,
     seal_contract_on_edit,
     shop_state,
-    star_lit_by,
-    StarlightError,
-    use_starlight,
 )
 from .furniture import (
     owns_furniture,
@@ -64,7 +61,7 @@ from .furniture import (
     stored_layout,
     validate_layout,
 )
-from .models import BitPurchase, Category, StudyLog, TradeOrder, UserProfile
+from .models import BitPurchase, Category, StudyLog, UserProfile
 from .serializers import (
     CategorySerializer,
     ChangePasswordSerializer,
@@ -310,6 +307,15 @@ class CategoryViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
 
+    def perform_update(self, serializer):
+        serializer.save()
+        # A category marked DONE lets its blessing go (blessings.py).
+        blessings.prune(self.request.user)
+
+    def perform_destroy(self, instance):
+        instance.delete()
+        blessings.prune(self.request.user)
+
     def destroy(self, request, *args, **kwargs):
         # Prevent deleting the last remaining category
         user_categories_count = Category.objects.filter(user=request.user).count()
@@ -391,11 +397,9 @@ class StudyLogViewSet(viewsets.ModelViewSet):
         apply_buff_to_new_log(
             log, weather=data.get("weather") if hasattr(data, "get") else None
         )
-        # BLESSINGS: the worn one's bonus, beside the buff's.
+        # BLESSINGS: the one bound to the log's category, beside the buff's
+        # bonus (and before the raid hit, which reads it).
         blessings.apply_to_new_log(log)
-        # TYPBOX BANK: half of what it earns goes to an emergency loan.
-        bank.auto_repay(log)
-        self._star_lit = star_lit_by(log)
         # BOSS RAID / RIVAL: what the log did, sent back with it.
         self._challenge_hit = challenges.apply_to_new_log(log)
 
@@ -404,9 +408,6 @@ class StudyLogViewSet(viewsets.ModelViewSet):
         hit = getattr(self, "_challenge_hit", None)
         if hit is not None:
             response.data["challenge_hit"] = hit
-        stars = getattr(self, "_star_lit", None)
-        if stars is not None:
-            response.data["star_lit"] = stars
         return response
 
     def _refuse_if_locked(self, log):
@@ -418,7 +419,8 @@ class StudyLogViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         self._refuse_if_locked(serializer.instance)
         old_minutes = serializer.instance.duration_minutes
-        log = serializer.save()
+        # How a log was recorded is fixed at its commit.
+        log = serializer.save(via_timer=serializer.instance.via_timer)
         if log.duration_minutes != old_minutes:
             challenges.on_log_edited(log)
             blessings.on_log_edited(log)
@@ -444,7 +446,8 @@ class StudyLogViewSet(viewsets.ModelViewSet):
         own (same code -> its targets/status are skipped).
 
         The BITS economy starts over with them: every purchase (buffs and
-        furniture, so any running buff too) and TRADE order is dropped and MY ROOM goes back
+        furniture, so any running buff too) is dropped, BLESSINGS come off their
+        categories and MY ROOM goes back
         to an empty room (all five rooms and their SAVEs). Earnings are
         derived from logs, so a backup imported afterwards pays its hours out
         again; one with an `economy` section brings back the rest (backup.py).
@@ -462,11 +465,9 @@ class StudyLogViewSet(viewsets.ModelViewSet):
             deleted_purchases, _ = BitPurchase.objects.filter(
                 user=request.user
             ).delete()
-            TradeOrder.objects.filter(user=request.user).delete()
-            profile.star_spends = []
-            profile.last_guard = {}
-            profile.crate_omen = ""
-            profile.save(update_fields=["star_spends", "last_guard", "crate_omen"])
+            profile.blessing_bindings = {}
+            profile.blessing_cooldowns = {}
+            profile.save(update_fields=["blessing_bindings", "blessing_cooldowns"])
             if (
                 profile.room_layout
                 or profile.room_slots
@@ -541,13 +542,6 @@ class StudyLogViewSet(viewsets.ModelViewSet):
         if isinstance(purchases, list) and len(purchases) > MAX_IMPORTED_PURCHASES:
             return Response(
                 {"detail": f"This backup is too large: at most {MAX_IMPORTED_PURCHASES} purchases."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        trades = economy.get("trades") if economy else None
-        if isinstance(trades, list) and len(trades) > MAX_IMPORTED_TRADES:
-            return Response(
-                {"detail": f"This backup is too large: at most {MAX_IMPORTED_TRADES} trade orders."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -711,6 +705,7 @@ class StudyLogViewSet(viewsets.ModelViewSet):
                         bonus_bits=log_bonus(entry) if economy is not None else 0,
                         blessing=log_blessing(entry)[0] if economy is not None else "",
                         blessing_bits=log_blessing(entry)[1] if economy is not None else 0,
+                        via_timer=log_via_timer(entry),
                     )
                 )
 
@@ -803,130 +798,29 @@ class BitsCancelView(APIView):
         return Response({**shop_state(request.user), "refunded": refunded})
 
 
-class BitsStarlightView(APIView):
-    """POST /api/bits/starlight/ - {"use": "reroll"|"omen"|"festival"}: spend stars."""
-
-    permission_classes = (permissions.IsAuthenticated,)
-
-    def post(self, request):
-        data = request.data if isinstance(request.data, dict) else {}
-        use, item_id = data.get("use"), data.get("item_id")
-        if not isinstance(use, str) or not (item_id is None or isinstance(item_id, str)):
-            return Response({"detail": "Unknown wish."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            use_starlight(request.user, use, item_id=item_id)
-        except StarlightError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(shop_state(request.user))
-
-
 class BitsBlessingView(APIView):
-    """POST /api/bits/blessing/ - {"unlock": "<blessing>"}: unlock one for good;
-    {"id": "<blessing>" | null}: wear an unlocked one, paying its price (null
-    takes it off; the one that comes off rests a while)."""
+    """POST /api/bits/blessing/ - {"bind": "<blessing>", "category": id}: bind
+    an open blessing to one of the user's in-progress categories (free);
+    {"unbind": "<blessing>"}: take it off (free; it then rests a while)."""
 
     permission_classes = (permissions.IsAuthenticated,)
 
     def post(self, request):
         data = request.data if isinstance(request.data, dict) else {}
-        unlocking = "unlock" in data
-        blessing_id = (data.get("unlock") if unlocking else data.get("id")) or ""
-        if not isinstance(blessing_id, str) or (unlocking and not blessing_id):
-            return Response({"detail": "Unknown blessing."}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            if unlocking:
-                blessings.unlock(request.user, blessing_id)
+            if "bind" in data:
+                if not isinstance(data.get("bind"), str):
+                    raise blessings.BlessingError("Unknown blessing.")
+                blessings.bind(request.user, data["bind"], data.get("category"))
+            elif "unbind" in data:
+                if not isinstance(data.get("unbind"), str):
+                    raise blessings.BlessingError("Unknown blessing.")
+                blessings.unbind(request.user, data["unbind"])
             else:
-                blessings.wear(request.user, blessing_id)
+                raise blessings.BlessingError("Choose a blessing.")
         except blessings.BlessingError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(shop_state(request.user))
-
-
-class BitsCharmView(APIView):
-    """POST /api/bits/charm/ - {"unlock": "<charm>"}: unlock one for good;
-    {"wear": "<charm>" | null}: put an unlocked STARLIGHT charm on, paying its
-    price (null takes it off; the one that comes off rests a while)."""
-
-    permission_classes = (permissions.IsAuthenticated,)
-
-    def post(self, request):
-        data = request.data if isinstance(request.data, dict) else {}
-        try:
-            if "unlock" in data:
-                if not isinstance(data.get("unlock"), str):
-                    raise charms.CharmError("Unknown charm.")
-                charms.unlock(request.user, data["unlock"])
-                return Response(shop_state(request.user))
-            if "wear" not in data:
-                raise charms.CharmError("Choose a charm.")
-            charm = data.get("wear")
-            if charm is not None and not isinstance(charm, str):
-                raise charms.CharmError("Unknown charm.")
-            charms.wear(request.user, charm)
-        except charms.CharmError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(shop_state(request.user))
-
-
-class BitsBankView(APIView):
-    """POST /api/bits/bank/ - TYPBOX BANK: {"action": "borrow", "plan", "amount"},
-    {"action": "repay", "loan", "amount"}, {"action": "deposit" | "withdraw", "amount"}."""
-
-    permission_classes = (permissions.IsAuthenticated,)
-
-    def post(self, request):
-        data = request.data if isinstance(request.data, dict) else {}
-        action = data.get("action")
-        try:
-            if action == "borrow":
-                bank.borrow(request.user, data.get("plan"), data.get("amount"))
-            elif action == "repay":
-                bank.repay(request.user, data.get("loan"), data.get("amount"))
-            elif action == "deposit":
-                bank.deposit(request.user, data.get("amount"))
-            elif action == "withdraw":
-                bank.withdraw(request.user, data.get("amount"))
-            else:
-                raise bank.BankError("Unknown action.")
-        except bank.BankError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(shop_state(request.user))
-
-
-class BitsTradeView(APIView):
-    """
-    GET  /api/bits/trade/ - The market, the account's positions and its orders.
-    POST /api/bits/trade/ - {"asset", "side": "buy", "amount": BITS} or
-                            {"asset", "side": "sell", "units": n | "all"}: fills at
-                            the current tick. The answer also carries `shop`, the
-                            /bits/ state, so the header balance follows at once.
-    """
-
-    permission_classes = (permissions.IsAuthenticated,)
-
-    def get(self, request):
-        try:
-            return Response(trade.trade_state(request.user))
-        except trade.TradeError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-
-    def post(self, request):
-        data = request.data if isinstance(request.data, dict) else {}
-        asset, side = data.get("asset"), data.get("side")
-        if not isinstance(asset, str) or not isinstance(side, str):
-            return Response({"detail": "Choose a package and a side."}, status=status.HTTP_400_BAD_REQUEST)
-        try:
-            order = trade.place_order(
-                request.user, asset, side, amount=data.get("amount"), units=data.get("units")
-            )
-            state = trade.trade_state(request.user)
-        except trade.TradeError as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
-        return Response(
-            {**state, "order": trade.serialize_order(order), "shop": shop_state(request.user)},
-            status=status.HTTP_201_CREATED,
-        )
 
 
 class BitsChallengeForfeitView(APIView):

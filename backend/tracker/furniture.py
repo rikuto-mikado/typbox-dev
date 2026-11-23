@@ -40,7 +40,11 @@ MAX_PLACED = 64
 #         2 medium · 3 large · 4 featured · 5 limited (sold during its
 #         `event`, see festivals.py).
 # Colour variants add  base (the art to draw) and  recolor  ({hex: hex}
-# swaps applied to that art); plain pieces draw the art named by their id.
+# swaps applied to that art); plain pieces draw the art named by their id
+# (a few carry a  recolor  of their own, to tone down their art's default
+# colours). Pieces taken out of the catalog are refunded by a migration
+# (0036_furniture_cull, 0043_furniture_quality_cull); anything stored that
+# still names one is skipped (inventory, sanitize_layout, backup import).
 with open(Path(__file__).with_name("furniture_catalog.json"), encoding="utf-8") as fh:
     _CATALOG = json.load(fh)
 
@@ -242,7 +246,6 @@ LIGHTS = {
     "nightlight": ("lamp", 1, "#76a3da", 0.50, 0.35),
     "reading_sconce": ("lamp", 2, "#fde68a", 0.60, 0.75),
     "task_floor_lamp": ("lamp", 3, "#fde68a", 0.40, 0.20),
-    "range_hood": ("lamp", 2, "#fde68a", 0.50, 1.10),
     "figure_case": ("lamp", 1, "#f1f5f9", 0.50, 0.40),
     "softbox_light": ("lamp", 3, "#f8fafc", 0.50, 0.18),
     "lamp_paper_floor": ("lamp", 3, "#fef3c7", 0.50, 0.22),
@@ -293,7 +296,6 @@ LIGHTS = {
     "wall_monitor": ("screen", 2, "#a7f3d0", 0.62, 0.45),
     "console_setup": ("screen", 2, "#93c5fd", 0.50, 0.28),
     "projector_mini": ("screen", 2, "#e0f2fe", 0.30, 0.60),
-    "projector_mount": ("screen", 2, "#e0f2fe", 0.25, 0.65),
     "gaming_pc_glass": ("screen", 2, "#c084fc", 0.45, 0.40),
     "hifi_stack": ("screen", 2, "#fbbf24", 0.50, 0.18),
     "arcade_mini": ("screen", 2, "#f472b6", 0.50, 0.25),
@@ -331,7 +333,6 @@ LIGHTS = {
     "camera_tripod": ("led", 1, "#ef4444", 0.75, 0.10),
     "robot_dog": ("led", 1, "#7dd3fc", 0.88, 0.30),
     "charging_station": ("led", 1, "#4ade80", 0.75, 0.80),
-    "ups_battery": ("led", 1, "#4ade80", 0.60, 0.60),
     "wall_dashboard": ("led", 1, "#93c5fd", 0.50, 0.50),
     "weather_station": ("led", 1, "#7dd3fc", 0.50, 0.50),
     "digital_frame": ("led", 1, "#fde68a", 0.50, 0.45),
@@ -342,7 +343,6 @@ LIGHTS = {
     "gecko_tank": ("led", 1, "#fb923c", 0.25, 0.10),
     "shrimp_tank": ("led", 1, "#7dd3fc", 0.50, 0.40),
     "glow_stars": ("led", 1, "#bef264", 0.50, 0.50),
-    "intercom": ("led", 1, "#4ade80", 0.65, 0.65),
     # the night through a window (always)
     "window_small": ("window", 1, "#bfdbfe", 0.50, 0.45),
     "window_round": ("window", 1, "#bfdbfe", 0.50, 0.50),
@@ -386,23 +386,23 @@ DEFAULT_LAYOUT = {
 # Starter packs
 # ==========================================
 # Everyone starts with nothing at all: no walls, no floor, no desk. The first
-# furniture anyone gets is one of these, a finished room; the rest of the shop
+# furniture anyone gets is the starter pack below; the rest of the shop
 # stays locked until then (a BITS reset goes back to this). Once a user owns any
 # furniture the free basics are theirs too, and the packs are gone.
 #
-# Three of them, each the bones of a room, not a finished one: its signature
-# surface (the wall, or the tatami floor), one centrepiece to sleep or sit on,
-# a handful of small things, and the free desk and chair. Filling the rest of
-# it is what the shop is for.
+# One of them, the bones of a study room, not a finished one: its signature
+# surface (a clean cream wall), a few small things, and the free desk
+# and chair. Filling the rest of it (a bed first, most likely) is what the
+# shop is for.
 #
-# Balance: 2,500 BITS is about 25 hours of study, once per economy, for pieces
-# worth 20,000-25,000 (about three weeks of a heavy week's earnings, the most a
-# first gift should hand over). Small and medium pieces only (tiers 1 and 2),
-# at most two medium ones. Each pack is worth about the same, so the choice is
-# only about the room you want. Accounts that bought a bigger pack before keep
-# every piece. tests.StarterPackTests holds every pack to this.
-STARTER_PACK_PRICE = 2500
-STARTER_PACK_VALUE = (20000, 25000)
+# Balance: 1,000 BITS is about 10 hours of study, once per economy, for pieces
+# worth 2,000-3,500 (about a third of what they cost on their own, a useful
+# head start that leaves the room to be built). Small pieces plus the one
+# medium wall only. Accounts that bought a bigger pack before (the old
+# ONE-ROOM FLAT and TATAMI ROOM included) keep every piece.
+# tests.StarterPackTests holds the pack to this.
+STARTER_PACK_PRICE = 1000
+STARTER_PACK_VALUE = (2000, 3500)
 
 
 def _pack(name, line, wall, floor, items):
@@ -417,35 +417,12 @@ def _pack(name, line, wall, floor, items):
 STARTER_PACKS = {
     "pack_study": _pack(
         "STUDY ROOM",
-        "A navy wall, a bed by the window and a desk to start from",
-        "wall_two_tone__navy",
+        "A clean cream wall, a desk to start from and a plant to keep it company",
+        "wall_plain__cream",
         "floor_wood",
         [
-            ("starter_desk", 3, 4), ("starter_chair", 4, 4), ("study_plan", 3, 2), ("vocab_cards", 8, 2),
-            ("bed_single", 12, 4), ("zz_plant", 9, 4), ("paper_bin", 1, 5), ("alarm_clock", 12, 6),
-            ("laundry_basket", 13, 7), ("textbook_pile", 0, 10), ("school_bag", 1, 11),
-        ],
-    ),
-    "pack_cozy": _pack(
-        "ONE-ROOM FLAT",
-        "A blush wall, a sofa bed and a pouf to put your feet on",
-        "wall_limewash__blush",
-        "floor_wood",
-        [
-            ("starter_desk", 9, 4), ("starter_chair", 10, 4), ("sofa_bed", 3, 4), ("side_table_c", 7, 5),
-            ("pilea", 0, 5), ("throw_basket", 1, 5), ("pouf_knit", 7, 7), ("lamp_paper_cube", 0, 7),
-            ("tray_table", 10, 9), ("door_mat", 12, 11),
-        ],
-    ),
-    "pack_washitsu": _pack(
-        "TATAMI ROOM",
-        "Tatami underfoot, the futon laid out and a wind chime",
-        "wall_plain",
-        "floor_tatami",
-        [
-            ("starter_desk", 0, 5), ("starter_chair", 1, 5), ("chair_zaisu", 4, 5), ("furin", 3, 0),
-            ("tear_calendar", 11, 1), ("daruma", 9, 5), ("futon", 0, 8), ("zabuton", 5, 8),
-            ("electric_kettle", 11, 8), ("lucky_bamboo", 0, 11),
+            ("starter_desk", 3, 4), ("starter_chair", 4, 4), ("zz_plant", 9, 4),
+            ("paper_bin", 1, 5), ("alarm_clock", 12, 6),
         ],
     ),
 }
@@ -532,21 +509,20 @@ def _bases_of_tier(tier):
 _TIER_BASES = {tier: _bases_of_tier(tier) for tier, _, _ in SHOP_ROTATION}
 
 
-def lineup_for(tier, count, index, salt=0):
+def lineup_for(tier, count, index):
     """
     The `count` pieces of one tier on show in lineup period `index`, the
     same for everyone. The tier's designs (bases) are dealt out from a
     shuffled deck, `count` per period, so none comes back until the whole
     deck has been shown: a missed piece returns within len(bases) / count
     periods (small ~33 days, medium ~88 days, large and featured ~32 weeks).
-    Each pick is a different design, shown in one of its colours. `salt` deals
-    from another deck (a STARLIGHT wish).
+    Each pick is a different design, shown in one of its colours.
     """
     by_base = _TIER_BASES[tier]
     bases = sorted(by_base)
     per_deck = max(1, len(bases) // count)
     deck, slot = divmod(index, per_deck)
-    seed = f"typbox-room-{tier}-deck-{deck}" + (f"-{salt}" if salt else "")
+    seed = f"typbox-room-{tier}-deck-{deck}"
     random.Random(seed).shuffle(bases)
     return [
         random.Random(f"typbox-room-{tier}-{index}-{base}").choice(by_base[base])
@@ -577,12 +553,7 @@ def shop_lineup(user, now=None, profile=None):
     """
     now = now or timezone.now()
     zone = get_user_zone(user) or timezone.get_current_timezone()
-    from . import wishes
-
     profile = profile or UserProfile.objects.filter(user=user).first() or UserProfile()
-    salt = profile.shop_salt
-    # NOVA's SCATTER re-deals only the shelves that turn daily.
-    scatter = wishes.scatter_salt(profile)
     today = timezone.localtime(now, zone).date()
     groups = []
     festival = festivals.active_on(today)
@@ -607,7 +578,7 @@ def shop_lineup(user, now=None, profile=None):
             {
                 "tier": tier,
                 "every_days": every,
-                "items": lineup_for(tier, count, index, salt + (scatter if every <= 2 else 0)),
+                "items": lineup_for(tier, count, index),
                 "resets_at": timezone.make_aware(
                     datetime.combine(start + timedelta(days=every), time.min), zone
                 ),

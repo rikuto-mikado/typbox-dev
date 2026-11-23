@@ -2,7 +2,7 @@ import React, { useId, useMemo, useState } from 'react';
 import { Moon } from 'lucide-react';
 import type { Festival } from './api';
 import { SegmentIndicator } from './SegmentIndicator';
-import { Glint } from './StarlightSky';
+import { Glint } from './Glint';
 import { getZonedParts, tf, useI18n, type Dict } from './i18n';
 import { orderedWeekdayLabels, weekdayPosition, type WeekStart } from './week';
 

@@ -319,6 +319,8 @@ export const RaidCard: React.FC<{ raid: ActiveRaid; borderCol: string; textMuted
             ? 'BLOCKED'
             : latest.hit === 'miss'
             ? 'MISS'
+            : latest.hit === 'guard'
+            ? 'GUARD'
             : 'NO HEAD';
         if (latest.damage) {
           setFlash((f) => f + 1);
@@ -372,7 +374,7 @@ export const RaidCard: React.FC<{ raid: ActiveRaid; borderCol: string; textMuted
         <span className="absolute bottom-7 w-36 h-3 rounded-[50%] bg-black ch-shadow" />
         <div className="relative mb-8">
           <div key={flash} className={flash ? 'ch-hit' : ''}>
-            <div className={`ch-bob ${raid.trait === 'dodge' || raid.trait === 'afterimage' ? 'ch-flicker' : ''}`}>
+            <div className={`ch-bob ${raid.trait === 'dodge' || raid.trait === 'afterimage' || raid.trait === 'unique_day' ? 'ch-flicker' : ''}`}>
               {art && <Pixel art={art} className="w-36 h-36 sm:w-44 sm:h-44" style={{ filter: `drop-shadow(0 0 18px ${accent}55)` }} />}
             </div>
           </div>
@@ -458,6 +460,8 @@ const CombatLog: React.FC<{ raid: ActiveRaid; textMuted: string }> = ({ raid, te
           ? t.chToastBlock
           : e.hit === 'miss'
           ? t.chToastMiss
+          : e.hit === 'guard'
+          ? t.chToastGuard
           : 'NO HEAD',
       kind: e.hit as RaidHitKind | 'heal' | 'attack' | 'parry',
     })),
@@ -512,6 +516,18 @@ const RIVAL_LINES: Record<string, { ahead: string; behind: string; studying: str
   kai_inverted: { ahead: 'Your sessions run too long.', behind: 'Sharp. Keep it under thirty.', studying: 'The timer is the only thing that talks.' },
   mika_inverted: { ahead: 'One lost day is all it takes.', behind: 'Every day? Really? Then tomorrow too.', studying: 'This train does not stop.' },
   ace_inverted: { ahead: 'You were never in this race.', behind: 'I have forgotten how this feels.', studying: '...' },
+  sora: { ahead: 'Afternoons add up, you know.', behind: 'Huh. You must get up early.', studying: 'Coffee, then history.' },
+  hana: { ahead: 'Five days a week, every week.', behind: 'Enjoy it. I am off on Saturday.', studying: 'In a meeting with my notes.' },
+  ren: { ahead: 'Three hours. Every night. No exceptions.', behind: 'The night is not over yet.', studying: 'Headphones on. Gone.' },
+  leo: { ahead: 'Today was a heavy day.', behind: 'Rest day. Tomorrow I push.', studying: 'One more set.' },
+  yuki: { ahead: 'Nine to six. It works.', behind: 'The library closes at six. I will be back at nine.', studying: 'Shh.' },
+  zen: { ahead: 'Discipline is a habit, not a mood.', behind: 'The evening bell has not rung yet.', studying: 'Breathing. Then mathematics.' },
+  sora_inverted: { ahead: 'The sun is the only clock I need.', behind: 'You found the afternoon too.', studying: 'High noon. Heads down.' },
+  hana_inverted: { ahead: 'Weekends do not count. Mine or yours.', behind: 'Your Monday was better than mine.', studying: 'Back-to-back blocks.' },
+  ren_inverted: { ahead: 'Short sessions are just warming up.', behind: 'So you can sit still after all.', studying: 'Still under.' },
+  leo_inverted: { ahead: 'One track gets you nowhere.', behind: 'Switching subjects suits you.', studying: 'Changing lanes.' },
+  yuki_inverted: { ahead: 'If the clock did not see it, it did not happen.', behind: 'Your timer is quieter than mine.', studying: '...' },
+  zen_inverted: { ahead: 'You missed a bell.', behind: 'Both bells. Well rung.', studying: 'Between the bells.' },
 };
 
 type RivalStatus =

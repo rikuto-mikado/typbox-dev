@@ -75,29 +75,12 @@ class UserProfile(models.Model):
     # stays buyable after it rotates out (furniture.reserved_piece). Blank =
     # nothing on hold; cleared when the piece is bought.
     shop_reserve = models.CharField(max_length=32, blank=True, default="")
-    # STARLIGHT (see economy.py): the stars themselves come from the logs, so
-    # only what was spent is kept ([{'day', 'n'}]), with the last time it
-    # saved a buff ({'at', 'name'}), what the next MYSTERY CRATE holds if the
-    # stars were asked, and how many times the furniture shop was re-dealt.
-    star_spends = models.JSONField(default=list, blank=True)
-    last_guard = models.JSONField(default=dict, blank=True)
-    crate_omen = models.CharField(max_length=32, blank=True, default="")
-    # The crate changes on a clock, and what the stars saw changes with it.
-    crate_omen_until = models.DateTimeField(null=True, blank=True)
-    shop_salt = models.PositiveIntegerField(default=0)
-    # BLESSINGS (blessings.py): the one worn now, and since when (its
-    # ATTUNEMENT grows from then).
-    blessing = models.CharField(max_length=32, blank=True, default="")
-    blessing_since = models.DateTimeField(null=True, blank=True)
-    # CHARMS (charms.py): the STARLIGHT charm worn now ("" for none), and
-    # every change of it as {"at", "charm"}, oldest first: stars are counted
-    # from the logs worn or not, but only the worn charm spends them and its
-    # insurance needs it worn a while. None is worn before the first change.
-    charm = models.CharField(max_length=16, blank=True, default="")
-    charm_log = models.JSONField(default=list, blank=True)
-    # ATTACKS (attacks.py): the SHIELDs a charm has raised, as
-    # {"from", "until", "charm", "key"}: no boss's blow lands inside one.
-    shields = models.JSONField(default=list, blank=True)
+    # BLESSINGS (blessings.py): which in-progress category each blessing is
+    # bound to ({blessing_id: category_id}, one category per blessing and one
+    # blessing per category), and when each blessing taken off a category may
+    # be bound again ({blessing_id: ISO timestamp}).
+    blessing_bindings = models.JSONField(default=dict, blank=True)
+    blessing_cooldowns = models.JSONField(default=dict, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -179,11 +162,13 @@ class StudyLog(models.Model):
     # committed (see economy.py); the base rate itself is never stored.
     bonus_bits = models.PositiveIntegerField(default=0)
     bonus_item = models.CharField(max_length=32, blank=True)
-    # BLESSINGS (blessings.py): what the blessing worn at commit added, and which.
+    # BLESSINGS (blessings.py): what the blessing bound to the log's category
+    # added at commit, and which. Settled then: rebinding never rewrites it.
     blessing_bits = models.PositiveIntegerField(default=0)
     blessing = models.CharField(max_length=32, blank=True, default="")
-    # Its ATTUNEMENT then (percent), so an edit works the bonus out the same way.
-    blessing_pct = models.PositiveSmallIntegerField(default=100)
+    # Committed from the TIMER (stopwatch) rather than entered by hand: CHRONO
+    # SYNC and the timer-only challenges read it.
+    via_timer = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -253,111 +238,3 @@ class BitPurchase(models.Model):
 
     def __str__(self):
         return f"{self.user} {self.item_id} -{self.price}"
-
-
-class MarketDay(models.Model):
-    """
-    One TRADE package's close for one market day (UTC date), see trade.py.
-    Closes are generated ahead of time from a secret seed and the previous
-    day's row, so the table is a cache that regenerates identically; only
-    prices up to the current moment are ever sent to a client.
-    """
-
-    asset = models.CharField(max_length=16)
-    day = models.DateField()
-    close = models.FloatField()
-    # What the generator carries over (TECH TITANS' regime) and the day's
-    # event (headline, jump and the tick it lands on).
-    state = models.JSONField(default=dict, blank=True)
-
-    class Meta:
-        verbose_name = "Market Day"
-        verbose_name_plural = "Market Days"
-        ordering = ["asset", "day"]
-        constraints = [
-            models.UniqueConstraint(fields=["asset", "day"], name="unique_market_day")
-        ]
-
-    def __str__(self):
-        return f"{self.asset} {self.day} {self.close:.2f}"
-
-
-class TradeOrder(models.Model):
-    """
-    One TRADE fill. The BITS ledger adds sum(bits) to the balance
-    (economy.bits_summary): negative for a buy (the whole amount, fee
-    included), positive for a sale (after fee and tax).
-    A position is the sum of its orders: `units` (millionths of a unit) and
-    `basis`, the principal still invested (fees included), which the
-    holding caps count.
-    """
-
-    BUY = "buy"
-    SELL = "sell"
-    KIND_CHOICES = [(BUY, "Buy"), (SELL, "Sell")]
-
-    user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="trade_orders"
-    )
-    asset = models.CharField(max_length=16)
-    kind = models.CharField(max_length=8, choices=KIND_CHOICES)
-    units = models.BigIntegerField(default=0)
-    price = models.FloatField(default=0)
-    bits = models.IntegerField(default=0)
-    basis = models.BigIntegerField(default=0)
-    fee = models.PositiveIntegerField(default=0)
-    tax = models.PositiveIntegerField(default=0)
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        verbose_name = "Trade Order"
-        verbose_name_plural = "Trade Orders"
-        ordering = ["-created_at", "-id"]
-        indexes = [models.Index(fields=["user", "asset"])]
-
-    def __str__(self):
-        return f"{self.user} {self.kind} {self.asset} {self.bits:+d}"
-
-
-class BankEntry(models.Model):
-    """
-    TYPBOX BANK (bank.py): one movement of BITS between the wallet and the
-    bank. The BITS ledger (economy.bits_summary) adds loans and withdrawals
-    to the wallet and takes repayments and deposits out of it.
-      loan      `amount` borrowed on `plan` (study / standard / emergency) at
-                `rate_bp` per day (basis points), interest-free for
-                `grace_days`; what it owes is worked out from its repayments
-      repay     `amount` paid back on `loan` (interest first, then principal)
-      deposit   `amount` put in the VAULT
-      withdraw  `amount` taken out of the VAULT
-    Rows are never edited: the state is replayed from them, and a BITS reset
-    deletes them with the rest of the economy.
-    """
-
-    LOAN = "loan"
-    REPAY = "repay"
-    DEPOSIT = "deposit"
-    WITHDRAW = "withdraw"
-    KIND_CHOICES = [(LOAN, "Loan"), (REPAY, "Repay"), (DEPOSIT, "Deposit"), (WITHDRAW, "Withdraw")]
-
-    user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="bank_entries"
-    )
-    kind = models.CharField(max_length=8, choices=KIND_CHOICES)
-    plan = models.CharField(max_length=16, blank=True, default="")
-    amount = models.PositiveIntegerField(default=0)
-    loan = models.ForeignKey(
-        "self", null=True, blank=True, on_delete=models.CASCADE, related_name="repayments"
-    )
-    rate_bp = models.PositiveIntegerField(default=0)
-    grace_days = models.PositiveIntegerField(default=0)
-    created_at = models.DateTimeField(default=timezone.now)
-
-    class Meta:
-        verbose_name = "Bank Entry"
-        verbose_name_plural = "Bank Entries"
-        ordering = ["created_at", "id"]
-        indexes = [models.Index(fields=["user", "kind"])]
-
-    def __str__(self):
-        return f"{self.user} {self.kind} {self.amount}"

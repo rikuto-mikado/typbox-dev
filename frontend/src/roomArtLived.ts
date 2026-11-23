@@ -1,18 +1,13 @@
 // MY ROOM art pack: LIVED-IN: what a room looks like once someone lives in
-// it: the round ceiling light every room has, laundry hung up to dry, and
-// the heap of clothes on the floor. The ceiling light is the room's main
-// light (furniture.LIGHTS): its diffuser glows while the room's lights are
-// on (`on`).
+// it: the round ceiling light every room has and laundry hung up to dry.
+// The ceiling light is the room's main light (furniture.LIGHTS): its
+// diffuser glows while the room's lights are on (`on`).
 import { C, type Art } from './roomPaint';
 
 const SHIRT = '#3b6fb6';
 const SHIRT2 = '#2c5590';
 const TOWEL = '#f1efe9';
 const TOWEL2 = '#d8d3c8';
-const HOODIE = '#c2483b';
-const HOODIE2 = '#963229';
-const JEANS = '#3d5a80';
-const JEANS2 = '#2b4362';
 const GREY = '#a3a3a3';
 const GREY2 = '#7a7a7a';
 
@@ -52,19 +47,5 @@ export const LIVED_ART: Record<string, Art> = {
     p.rect(4, 19, 3, 1, GREY2);
     p.rect(8, 17, 2, 3, GREY);
     p.rect(8, 19, 3, 1, GREY2);
-  },
-  // A heap of clothes that never quite made it to the wardrobe.
-  clothes_pile: (p) => {
-    p.rect(2, 5, 13, 3, JEANS);
-    p.rect(3, 7, 11, 1, JEANS2);
-    p.rect(9, 4, 5, 2, JEANS);
-    p.rect(0, 4, 8, 4, HOODIE);
-    p.rect(1, 3, 5, 1, HOODIE);
-    p.rect(0, 7, 8, 1, HOODIE2);
-    p.rect(2, 5, 3, 1, HOODIE2);
-    p.rect(6, 2, 5, 3, GREY);
-    p.rect(6, 4, 5, 1, GREY2);
-    p.rect(12, 6, 4, 2, TOWEL);
-    p.rect(12, 7, 4, 1, TOWEL2);
   },
 };

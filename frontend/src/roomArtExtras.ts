@@ -281,10 +281,18 @@ export const EXTRAS_ART: Record<string, Art> = {
       }
     }
   },
+  // One warm colour, deepening towards the ceiling through a soft ordered
+  // dither (no hard bands splitting the wall).
   wall_sunset: (p, { w, h }) => {
-    const bands = [S.b2, S.b, S.b3, '#fde68a'];
-    bands.forEach((c, i) => p.rect(0, Math.floor((i * h) / 4), w, Math.ceil(h / 4), c));
-    for (let x = 0; x < w; x += 2) p.px(x, Math.floor(h / 4), S.b);
+    p.rect(0, 0, w, h, S.b);
+    for (let y = 0; y < h; y++) {
+      const t = y / h;
+      for (let x = 0; x < w; x++) {
+        const d = ((x % 2) * 2 + (y % 2) * 3) % 4 / 4;
+        if (t < 0.35 && d >= t / 0.35) p.px(x, y, S.b2);
+        else if (t > 0.65 && d < (t - 0.65) / 0.35) p.px(x, y, S.b3);
+      }
+    }
   },
   wall_blueprint: (p, { w, h }) => {
     p.rect(0, 0, w, h, S.a2);
@@ -363,9 +371,10 @@ export const EXTRAS_ART: Record<string, Art> = {
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         const r = hash(x, y);
-        if (r > 0.94) p.px(x, y, S.b);
-        else if (r > 0.9) p.px(x, y, S.a);
-        else if (r > 0.87) p.px(x, y, C.metal3);
+        // Sparse chips (about 1 tile in 16): a terrazzo, not static.
+        if (r > 0.985) p.px(x, y, S.b);
+        else if (r > 0.965) p.px(x, y, S.a);
+        else if (r > 0.94) p.px(x, y, C.metal3);
       }
     }
   },
