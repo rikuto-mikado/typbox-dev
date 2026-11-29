@@ -230,7 +230,7 @@ export const Forecast: React.FC<ForecastProps> = ({ logs, todayStr, clearance, t
       ) : (
         <div className="pt-3 flex-1 flex flex-col gap-3 font-mono min-w-0">
           {/* Pace readouts */}
-          <div className={`grid grid-cols-2 sm:grid-cols-4 border ${isDark ? 'border-zinc-800/80' : 'border-zinc-200'}`}>
+          <div className={`grid grid-cols-2 @xl:grid-cols-4 border ${isDark ? 'border-zinc-800/80' : 'border-zinc-200'}`}>
             {[
               { label: t.forecastPace, value: `${weekly.toFixed(1)}H`, unit: t.forecastPerWeek },
               {
@@ -253,12 +253,12 @@ export const Forecast: React.FC<ForecastProps> = ({ logs, todayStr, clearance, t
             ].map((cell, i) => (
               <div
                 key={cell.label}
-                className={`px-3 py-1.5 min-w-0 ${isDark ? 'border-zinc-800/80' : 'border-zinc-200'} ${i % 2 === 1 ? 'border-l' : ''} ${i >= 2 ? 'border-t sm:border-t-0' : ''} ${i === 2 ? 'sm:border-l' : ''}`}
+                className={`px-3 py-1.5 min-w-0 ${isDark ? 'border-zinc-800/80' : 'border-zinc-200'} ${i % 2 === 1 ? 'border-l' : ''} ${i >= 2 ? 'border-t @xl:border-t-0' : ''} ${i === 2 ? '@xl:border-l' : ''}`}
               >
                 <div className={`text-[9px] uppercase tracking-widest truncate ${textMuted}`}>{cell.label}</div>
-                <div className="flex items-baseline gap-1 mt-0.5 min-w-0">
+                <div className="flex flex-wrap items-baseline gap-x-1 mt-0.5 min-w-0">
                   <span className={`shrink-0 text-base font-semibold tabular-nums whitespace-nowrap ${cell.tone ?? strongText}`}>{cell.value}</span>
-                  <span className={`text-[9px] uppercase truncate ${textMuted}`}>{cell.unit}</span>
+                  <span className={`text-[9px] uppercase whitespace-nowrap ${textMuted}`}>{cell.unit}</span>
                 </div>
               </div>
             ))}
@@ -351,7 +351,7 @@ export const Forecast: React.FC<ForecastProps> = ({ logs, todayStr, clearance, t
             // Two across on desktop: stacked, the four ETAs made this the tallest
             // panel of the right column, and the lunar calendar opposite had to
             // stretch to match it.
-            <ul className={`grid lg:grid-cols-2 lg:gap-x-6 border-t ${divider}`}>
+            <ul className={`grid @xl:grid-cols-2 @xl:gap-x-6 border-t ${divider}`}>
               {targets.map((tg) => {
                 const mean = daysToCover(tg.hoursLeft, pace.perDay);
                 const fast = daysToCover(tg.hoursLeft, pace.fastPerDay);

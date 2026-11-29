@@ -421,7 +421,7 @@ const ToastStack: React.FC<{
   const { t } = useI18n();
   return (
   <div
-    className="fixed z-[70] bottom-4 max-lg:bottom-[calc(4.5rem+env(safe-area-inset-bottom))] inset-x-3 sm:inset-x-auto sm:right-4 sm:w-[360px] flex flex-col gap-2 pointer-events-none"
+    className="fixed z-[70] bottom-4 max-lg:bottom-[calc(5rem+env(safe-area-inset-bottom))] inset-x-3 sm:inset-x-auto sm:right-4 sm:w-[360px] flex flex-col gap-2 pointer-events-none"
     role="status"
     aria-live="polite"
   >
@@ -3708,7 +3708,7 @@ export default function App() {
         </div>
       )}
       {demoNote && (
-        <div role="status" className="fixed bottom-4 max-lg:bottom-[calc(4.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[200] px-3 py-2 bg-zinc-900 border border-emerald-500 text-emerald-400 font-mono text-[11px] whitespace-nowrap max-w-[90vw] truncate">
+        <div role="status" className="fixed bottom-4 max-lg:bottom-[calc(5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-[200] px-3 py-2 bg-zinc-900 border border-emerald-500 text-emerald-400 font-mono text-[11px] whitespace-nowrap max-w-[90vw] truncate">
           {t.demoBlocked}
         </div>
       )}
@@ -4700,8 +4700,8 @@ export default function App() {
           />
 
           {/* TELEMETRY CLEARANCE LEVEL BAR (3,000 RANKS // 0H-1,000H PER CYCLE) */}
-          <div className={`border-x border-b ${borderCol} ${bgCard} px-3.5 sm:px-5 py-2.5 sm:py-3.5 font-mono text-xs flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 sm:gap-3`}>
-            <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
+          <div className={`border-x border-b ${borderCol} ${bgCard} px-3.5 sm:px-5 py-2.5 sm:py-3.5 font-mono text-xs flex flex-col xl:flex-row xl:items-center xl:justify-between gap-2.5 sm:gap-3`}>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 sm:gap-x-3 min-w-0">
               <div className="flex items-center space-x-2 shrink-0">
                 <span className={`text-[10px] uppercase tracking-widest ${textMuted}`}>
                   {t.clearanceLabel}
@@ -4726,9 +4726,9 @@ export default function App() {
             </div>
 
             {/* Progress Bar & Sub-Phases */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between lg:justify-end gap-2.5 sm:gap-4 flex-1 max-w-2xl">
-              <div className="flex-1 min-w-[180px] space-y-1">
-                <div className="flex items-center justify-between gap-2 text-[10px]">
+            <div className="flex flex-col md:flex-row md:items-center justify-between xl:justify-end gap-2.5 md:gap-4 min-w-0 xl:flex-1 xl:max-w-3xl">
+              <div className="flex-1 min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[10px]">
                   <div className="flex items-center space-x-1 shrink-0">
                     {[1, 2, 3, 4, 5].map((pip) => (
                       <span
@@ -4754,7 +4754,7 @@ export default function App() {
                       {t.ascensionClaim}
                     </button>
                   ) : (
-                    <span className={`text-right ${textMuted}`}>
+                    <span className={`ml-auto text-right whitespace-nowrap ${textMuted}`}>
                       {clearanceStatus.next
                         ? tf(t.nextLevel, {
                             lv: String(clearanceStatus.next.level).padStart(4, '0'),
@@ -4776,7 +4776,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:flex items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -4841,7 +4841,7 @@ export default function App() {
                 panel. The clock face stays a clock; in STOPWATCH mode the
                 readout beside it becomes the running session. goto chrono /
                 goto log both still land here (data-panel on each part). */}
-            <div data-panel="chrono" className={`tb-corners border ${borderCol} ${bgCard} relative order-1 lg:order-none`}>
+            <div data-panel="chrono" className={`@container tb-corners border ${borderCol} ${bgCard} relative order-1 lg:order-none`}>
             <div className="p-5 relative overflow-hidden">
               {/* Wraps instead of overflowing on narrow phones: weather badges
                   can be wide (e.g. the CYBER HUD theme), so the right-hand
@@ -4871,8 +4871,9 @@ export default function App() {
                   />
                 </div>
                 <div className="flex items-center gap-2 min-w-0 ml-auto">
-                  {/* The date block below already shows the zone, so phones skip this. */}
-                  <span className={`${textMuted} truncate hidden sm:inline`}>SYNC // {clockReadout.tzLabel}</span>
+                  {/* The date block below already shows the zone, so a narrow panel skips this
+                      rather than cutting it down to a stray letter or two. */}
+                  <span className={`${textMuted} truncate hidden @md:inline`}>SYNC // {clockReadout.tzLabel}</span>
                   <button
                     type="button"
                     onClick={() => {
@@ -5641,7 +5642,7 @@ export default function App() {
             </div>
 
             {/* LUNAR CALENDAR PANEL */}
-            <div data-panel="lunar" className={`tb-corners border ${borderCol} ${bgCard} p-5 sm:p-6 relative flex flex-col order-7 lg:order-none`}>
+            <div data-panel="lunar" className={`@container tb-corners border ${borderCol} ${bgCard} p-5 sm:p-6 relative flex flex-col order-7 lg:order-none`}>
               <MoonPhaseCalendar
                 timeZone={timeZone}
                 weekStart={weekStart}
@@ -5976,17 +5977,17 @@ export default function App() {
               columns up: its charts simply get taller. */}
           <div className="contents lg:flex lg:flex-col lg:gap-8 lg:col-span-7">
             {/* ANALYTICS MODULE */}
-            <div data-panel="analytics" className={`tb-corners border ${borderCol} ${bgCard} p-6 order-4 lg:order-none`}>
-              <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 mb-6 border-b ${isDark ? 'border-zinc-800/60' : 'border-zinc-200'}`}>
-                <div className="flex items-center space-x-2">
+            <div data-panel="analytics" className={`@container tb-corners border ${borderCol} ${bgCard} p-6 order-4 lg:order-none`}>
+              <div className={`flex flex-col @xl:flex-row @xl:items-center justify-between gap-3 pb-4 mb-6 border-b ${isDark ? 'border-zinc-800/60' : 'border-zinc-200'}`}>
+                <div className="flex items-center space-x-2 shrink-0">
                   <BarChart3 className="w-4 h-4 text-emerald-500" />
-                  <h2 className="font-mono text-xs uppercase tracking-widest font-semibold">
+                  <h2 className="font-mono text-xs uppercase tracking-widest font-semibold whitespace-nowrap">
                     {t.analyticsTitle}
                   </h2>
                 </div>
 
                 {/* 4-Mode Analytics Horizon Selector (Day Breakdown vs Week/Month Bucket Aggregation) */}
-                <div className={`relative grid grid-cols-2 sm:grid-cols-4 border ${borderCol} text-xs lg:text-[11px] font-mono w-full sm:w-auto`}>
+                <div className={`relative grid grid-cols-2 @md:grid-cols-4 border ${borderCol} text-xs lg:text-[11px] font-mono w-full @xl:w-auto`}>
                   <SegmentIndicator activeKey={periodView} colorClass={isDark ? 'bg-zinc-100' : 'bg-zinc-900'} />
                   <button
                     type="button"
@@ -6025,7 +6026,7 @@ export default function App() {
                     onClick={() => setPeriodView('monthly_agg')}
                     data-seg-active={periodView === 'monthly_agg'}
                     title={t.hzMonthsTitle}
-                    className={`min-h-[38px] lg:min-h-0 px-2.5 py-2 lg:py-1 border-t sm:border-t-0 sm:border-l ${borderCol} flex items-center justify-center space-x-1.5 seg-btn cursor-pointer ${
+                    className={`min-h-[38px] lg:min-h-0 px-2.5 py-2 lg:py-1 border-t @md:border-t-0 @md:border-l ${borderCol} flex items-center justify-center space-x-1.5 seg-btn cursor-pointer ${
                       periodView === 'monthly_agg'
                         ? isDark
                           ? 'text-zinc-900 font-semibold'
@@ -6041,7 +6042,7 @@ export default function App() {
                     onClick={() => setPeriodView('monthly')}
                     data-seg-active={periodView === 'monthly'}
                     title={t.hzCalTitle}
-                    className={`min-h-[38px] lg:min-h-0 px-2.5 py-2 lg:py-1 border-t sm:border-t-0 border-l ${borderCol} flex items-center justify-center space-x-1.5 seg-btn cursor-pointer ${
+                    className={`min-h-[38px] lg:min-h-0 px-2.5 py-2 lg:py-1 border-t @md:border-t-0 border-l ${borderCol} flex items-center justify-center space-x-1.5 seg-btn cursor-pointer ${
                       periodView === 'monthly'
                         ? isDark
                           ? 'text-zinc-900 font-semibold'
@@ -6416,7 +6417,7 @@ export default function App() {
 
               {/* TIMELINE SCRUBBER & SLIDER (BOTTOM NAVIGATION) */}
               <div className={`mt-6 pt-5 border-t ${borderCol} space-y-3`}>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs font-mono">
+                <div className="flex flex-col @xl:flex-row @xl:items-center justify-between gap-3 text-xs font-mono">
                   <div className="flex items-center space-x-2 min-w-0">
                     <Clock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span className="font-semibold tracking-wider uppercase text-[11px] shrink-0">
@@ -6439,7 +6440,7 @@ export default function App() {
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-3 sm:flex items-center gap-2 sm:gap-1.5 shrink-0">
+                  <div className="grid grid-cols-3 @xl:flex items-center gap-2 @xl:gap-1.5 shrink-0">
                     <button
                       type="button"
                       onClick={handlePrevStep}
@@ -6481,7 +6482,7 @@ export default function App() {
                       }`}
                       title={t.resetPresentTitle}
                     >
-                      <RotateCcw className="hidden sm:block w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                      <RotateCcw className="hidden @sm:block w-3.5 h-3.5 lg:w-3 lg:h-3" />
                       <span className="whitespace-nowrap">{t.present}</span>
                     </button>
                   </div>
@@ -6518,7 +6519,7 @@ export default function App() {
             </div>
 
             {/* CHRONOLOGICAL LOG STREAM (always last on phones) */}
-            <div data-panel="stream" className={`tb-corners border ${borderCol} ${bgCard} p-6 order-9 lg:order-none flex flex-col`}>
+            <div data-panel="stream" className={`@container tb-corners border ${borderCol} ${bgCard} p-6 order-9 lg:order-none flex flex-col`}>
               <div className={`flex items-center justify-between pb-4 mb-4 border-b ${isDark ? 'border-zinc-800/60' : 'border-zinc-200'}`}>
                 <div className="flex items-center space-x-2">
                   <Terminal className={`w-4 h-4 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} />
@@ -6743,16 +6744,16 @@ export default function App() {
 
                 {/* Footer: always shown (buttons disabled when there is
                     nothing to reveal) so the panel keeps its height. */}
-                <div className={`pt-3.5 flex flex-col sm:flex-row items-center justify-between gap-3 border-t ${isDark ? 'border-zinc-800/60' : 'border-zinc-200'} font-mono text-xs`}>
+                <div className={`pt-3.5 flex flex-col @xl:flex-row items-center justify-between gap-3 border-t ${isDark ? 'border-zinc-800/60' : 'border-zinc-200'} font-mono text-xs`}>
                   <span className={`text-[11px] ${textMuted}`}>
                     {tf(t.displayingOf, { a: Math.min(visibleLogCount, logs.length), b: logs.length })}
                   </span>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 w-full sm:w-auto">
+                  <div className="grid grid-cols-2 @md:grid-cols-3 gap-2 w-full @xl:w-auto">
                     <button
                       type="button"
                       disabled={visibleLogCount >= logs.length}
                       onClick={() => setExtraVisibleLogs((prev) => prev + Math.min(10, logs.length - visibleLogCount))}
-                      className={`col-span-2 sm:col-span-1 min-h-[40px] lg:min-h-0 px-3 py-2 lg:py-1.5 border whitespace-nowrap ${
+                      className={`col-span-2 @md:col-span-1 min-h-[40px] lg:min-h-0 px-3 py-2 lg:py-1.5 border whitespace-nowrap ${
                         isDark
                           ? 'text-emerald-400 border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20'
                           : 'text-emerald-700 border-emerald-600/40 bg-emerald-50 hover:bg-emerald-100'
@@ -6789,7 +6790,7 @@ export default function App() {
             </div>
 
             {/* FORECAST PANEL (Clearance projection from recent pace, computed client-side) */}
-            <div data-panel="forecast" className={`tb-corners border ${borderCol} ${bgCard} p-5 sm:p-6 relative flex flex-col order-8 lg:order-none min-h-[var(--forecast-h)] [--forecast-h:478px] lg:[--forecast-h:353px]`}>
+            <div data-panel="forecast" className={`@container tb-corners border ${borderCol} ${bgCard} p-5 sm:p-6 relative flex flex-col order-8 lg:order-none min-h-[var(--forecast-h)] [--forecast-h:478px] lg:[--forecast-h:353px]`}>
               <Forecast
                 logs={user ? logs : []}
                 todayStr={todayStr}

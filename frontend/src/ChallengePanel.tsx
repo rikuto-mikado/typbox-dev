@@ -341,15 +341,17 @@ export const RaidCard: React.FC<{ raid: ActiveRaid; borderCol: string; textMuted
 
   return (
     <div className={`border ${borderCol} overflow-hidden`} style={{ boxShadow: `inset 0 1px 0 ${accent}44` }}>
-      <div className={`flex items-center justify-between gap-2 px-3 py-2 border-b ${borderCol} text-[10px] uppercase tracking-wider`}>
-        <span className="flex items-center gap-2">
-          <span className="px-1.5 py-0.5 text-[9px] font-bold text-zinc-950" style={{ background: accent }}>
+      {/* Each piece stays whole; on a phone the pieces wrap as units instead
+          of each breaking mid-phrase. */}
+      <div className={`flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-2 border-b ${borderCol} text-[10px] uppercase tracking-wider`}>
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="px-1.5 py-0.5 text-[9px] font-bold text-zinc-950 whitespace-nowrap" style={{ background: accent }}>
             RAID · {challengeRank(raid.key)}
           </span>
-          <span className={textMuted}>{tf(t.chDayOf, { a: day, b: raid.days })}</span>
-          <span className={textMuted}>· {tf(t.chLeft, { t: left(new Date(raid.expires_at).getTime() - now) })}</span>
+          <span className={`${textMuted} whitespace-nowrap`}>{tf(t.chDayOf, { a: day, b: raid.days })}</span>
+          <span className={`${textMuted} whitespace-nowrap`}>· {tf(t.chLeft, { t: left(new Date(raid.expires_at).getTime() - now) })}</span>
         </span>
-        <span className={`${textMuted} tabular-nums`}>
+        <span className={`${textMuted} tabular-nums whitespace-nowrap`}>
           {t.chLoot} <span className="text-amber-400 font-bold">+{fmt(raid.loot)}</span>
           {raid.full_loot != null && raid.full_loot > raid.loot && (
             <span className="ml-1 line-through opacity-60">{fmt(raid.full_loot)}</span>
@@ -959,25 +961,26 @@ export const ChallengeResultCard: React.FC<{ result: ChallengeResult; borderCol:
 };
 
 // ------------------------------------------------------------------- tab
-/** A horizontal, snap-scrolling strip with arrow buttons on wider screens. */
+/** A horizontal, snap-scrolling strip with arrow buttons on wider screens.
+ *  The scroller is inset between the arrows, so cards never slide under them. */
 export const Strip: React.FC<{ children: React.ReactNode; borderCol: string; textMuted: string; label: string }> = ({ children, borderCol, textMuted, label }) => {
   const ref = useRef<HTMLDivElement>(null);
   const nudge = (dir: number) => ref.current?.scrollBy({ left: dir * 260, behavior: 'smooth' });
   const arrow = `hidden sm:flex absolute top-1/2 -translate-y-1/2 z-10 w-6 h-10 items-center justify-center border ${borderCol} bg-zinc-950/85 ${textMuted} hover:text-zinc-100 cursor-pointer`;
   return (
     <div className="relative">
-      <button type="button" aria-label={`${label} ←`} onClick={() => nudge(-1)} className={`${arrow} -left-1`}>
+      <button type="button" aria-label={`${label} ←`} onClick={() => nudge(-1)} className={`${arrow} left-0`}>
         <ChevronLeft className="w-3.5 h-3.5" />
       </button>
       <div
         ref={ref}
-        className="flex gap-2 overflow-x-auto overscroll-x-contain snap-x snap-mandatory scroll-smooth pb-1.5 sm:px-6 sm:scroll-px-6 [scrollbar-width:thin]"
+        className="flex gap-2 overflow-x-auto overscroll-x-contain snap-x snap-mandatory scroll-smooth pb-1.5 sm:mx-7 [scrollbar-width:thin]"
         role="listbox"
         aria-label={label}
       >
         {children}
       </div>
-      <button type="button" aria-label={`${label} →`} onClick={() => nudge(1)} className={`${arrow} -right-1`}>
+      <button type="button" aria-label={`${label} →`} onClick={() => nudge(1)} className={`${arrow} right-0`}>
         <ChevronRight className="w-3.5 h-3.5" />
       </button>
     </div>

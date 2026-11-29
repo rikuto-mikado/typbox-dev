@@ -11,9 +11,14 @@ import { ThemeToggleIcon } from './ThemeToggleIcon';
 //   pages as large icons over their names, the tools below as icons alone
 //   (named in a tooltip). Its width and the page's room for it are CSS
 //   (index.css: .nav-rail / .nav-offset).
-// - Below lg: a bar fixed to the bottom of the screen with the five pages and
-//   SIGN OUT (SIGN IN for a guest); SHARE CARD, NOISE, the theme and the
-//   signed-in user's avatar sit as icons in the header's top-right corner.
+// - Below lg: a dock floating at the bottom centre of the screen (one width
+//   up to a cap, so it stays put and compact however wide the window is) with
+//   the five pages and SIGN OUT (SIGN IN for a guest); SHARE CARD, NOISE, the
+//   theme and the signed-in user's avatar sit as icons in the header's
+//   top-right corner.
+//   The <nav> itself only spans the bottom edge and lets taps through; the
+//   dock's look (blur, shadow) is on the inner list, because a backdrop-filter
+//   or transform on <nav> would trap the header tools' position: fixed.
 
 export type MainView = 'home' | 'data' | 'bits' | 'room' | 'settings';
 const PAGES: MainView[] = ['home', 'bits', 'room', 'data', 'settings'];
@@ -173,12 +178,12 @@ export const SideNav: React.FC<SideNavProps> = ({
         aria-label={t.navLabel}
         className={[
           'nav-rail fixed z-40 flex',
-          // Phones and tablets: a bar along the bottom edge.
-          `inset-x-0 bottom-0 flex-row border-t pb-[env(safe-area-inset-bottom)] ${borderCol}`,
+          // Phones and tablets: a strip along the bottom edge holding the dock.
+          'max-lg:inset-x-0 max-lg:bottom-0 max-lg:justify-center max-lg:px-3 max-lg:pb-[calc(0.75rem+env(safe-area-inset-bottom))] max-lg:pointer-events-none',
           // Desktop: a rail down the left edge (its width is .nav-rail's).
-          'lg:inset-x-auto lg:left-0 lg:top-0 lg:z-30 lg:flex-col lg:border-t-0 lg:border-r lg:pb-0 lg:overflow-x-hidden lg:overflow-y-auto lg:overscroll-contain',
+          `lg:left-0 lg:top-0 lg:bottom-0 lg:z-30 lg:flex-col lg:border-r ${borderCol} lg:bg-[var(--nav-bg)] lg:overflow-x-hidden lg:overflow-y-auto lg:overscroll-contain`,
         ].join(' ')}
-        style={{ backgroundColor: background }}
+        style={{ '--nav-bg': background } as React.CSSProperties}
       >
         {/* Desktop: who is signed in, at the top (a guest gets the way in). */}
         <div className={`hidden lg:flex shrink-0 h-16 items-center justify-center border-b ${borderCol}`}>
@@ -205,8 +210,10 @@ export const SideNav: React.FC<SideNavProps> = ({
           )}
         </div>
 
-        {/* The pages: the bar's tabs below lg, the rail's rows from lg up. */}
-        <div className="relative flex flex-1 min-w-0 lg:flex-none lg:block lg:py-2 lg:space-y-0.5">
+        {/* The pages: the dock's tabs below lg, the rail's rows from lg up. */}
+        <div
+          className={`nav-dock tb-corners relative flex min-w-0 lg:flex-none lg:block lg:py-2 lg:space-y-0.5 max-lg:pointer-events-auto max-lg:w-full max-lg:max-w-md max-lg:border ${borderCol} max-lg:bg-[color-mix(in_srgb,var(--nav-bg)_84%,transparent)] max-lg:backdrop-blur-md max-lg:shadow-[0_10px_30px_-8px_rgba(0,0,0,0.35)]`}
+        >
           {/* One marker for the current page, gliding to the next one rather
               than blinking from row to row (index.css .nav-marker). */}
           <span
@@ -233,7 +240,7 @@ export const SideNav: React.FC<SideNavProps> = ({
         <div
           className={[
             `shrink-0 lg:mt-auto lg:border-t ${borderCol} lg:py-2 lg:space-y-0.5`,
-            'max-lg:fixed max-lg:top-0 max-lg:right-2 max-lg:h-13 sm:max-lg:h-16 max-lg:flex max-lg:items-center max-lg:gap-0.5 sm:max-lg:gap-1',
+            'max-lg:fixed max-lg:top-0 max-lg:right-2 max-lg:pointer-events-auto max-lg:h-13 sm:max-lg:h-16 max-lg:flex max-lg:items-center max-lg:gap-0.5 sm:max-lg:gap-1',
           ].join(' ')}
         >
           <NavButton label={t.navCommand} icon={<Terminal className="w-4 h-4" />} onClick={pick(onCommand)} textMuted={textMuted} className="max-lg:hidden" />

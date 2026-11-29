@@ -1078,8 +1078,10 @@ export const BitsShopModal: React.FC<BitsShopModalProps> = ({
                               </span>
                             </div>
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="font-bold tracking-wider truncate">{buff.name}</div>
+                              {/* In a narrow card the price drops under the name
+                                  rather than cutting the name short. */}
+                              <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-0.5">
+                                <div className="min-w-0 font-bold tracking-wider break-words">{buff.name}</div>
                                 <span className="shrink-0 flex items-center gap-1 tabular-nums">
                                   <BitShard className="w-2.5 h-2.5" />
                                   <span className="font-bold">{fmt(buff.price)}</span>

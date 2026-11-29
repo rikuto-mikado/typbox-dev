@@ -149,8 +149,10 @@ export const CategoryTrendTable: React.FC<CategoryTrendTableProps> = ({
 
   return (
     <div className="space-y-4 pt-2">
-      {/* Category Legend: one line, scrolls sideways */}
-      <div className="h-5 flex items-center gap-x-4 overflow-x-auto overflow-y-hidden whitespace-nowrap [scrollbar-width:none]">
+      {/* Category Legend: one line, scrolls sideways. The right edge fades so a
+          cut-off name reads as "more this way" rather than as a clipped layout;
+          the end padding lets the last entry scroll clear of the fade. */}
+      <div className="h-5 flex items-center gap-x-4 pr-8 overflow-x-auto overflow-y-hidden whitespace-nowrap [scrollbar-width:none] [mask-image:linear-gradient(to_right,#000_calc(100%-2rem),transparent)]">
         {legendCategories.length === 0 ? (
           <span className={`font-mono text-[10px] uppercase tracking-wider ${textMuted}`}>{t.trendNoActivity}</span>
         ) : (

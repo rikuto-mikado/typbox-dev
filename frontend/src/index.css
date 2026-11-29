@@ -1347,11 +1347,17 @@ button:not(:disabled):active {
     left: 6.25rem;
   }
 }
-/* Below lg the navigation is a bar fixed to the bottom of the screen; the page
-   keeps clear of it. */
+/* Below lg the navigation is a dock floating at the bottom centre (3.5rem
+   tall, 0.75rem off the edge); the page keeps clear of it. */
 @media (max-width: 1023.98px) {
   .nav-offset {
-    padding-bottom: calc(3.5rem + env(safe-area-inset-bottom));
+    padding-bottom: calc(5.25rem + env(safe-area-inset-bottom));
+  }
+}
+/* The dock wears the panels' corner brackets; the desktop rail does not. */
+@media (min-width: 1024px) {
+  .nav-dock.tb-corners::before {
+    display: none;
   }
 }
 
@@ -1391,18 +1397,19 @@ button:not(:disabled):active {
 /* ==========================================
    MOVING BETWEEN PAGES
    The marker under the current page glides to the next one: along the
-   bottom bar on phones, down the rail from lg up (rows 4rem + 2px apart,
+   bottom dock on phones, down the rail from lg up (rows 4rem + 2px apart,
    after the list's 0.5rem padding), and the icon it was opened from gives a
    small kick. The page that comes in only rises a few pixels into place: its
    opacity never changes, so a switch never flickers.
 ========================================== */
+/* In the dock: a tile behind the current tab, underlined in emerald. */
 .nav-marker {
-  top: 0;
-  left: calc(var(--i) * (100% / 6));
-  width: calc(100% / 6);
-  height: 2px;
-  background: #34d399;
-  box-shadow: 0 0 10px #34d39999;
+  top: 4px;
+  left: calc(var(--i) * (100% / 6) + 4px);
+  width: calc(100% / 6 - 8px);
+  height: calc(100% - 8px);
+  background: rgba(16, 185, 129, 0.12);
+  box-shadow: inset 0 -2px 0 #34d399;
   transition: left 380ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease;
 }
 @media (min-width: 1024px) {

@@ -2148,9 +2148,9 @@ export const ClearanceBrowserPanel: React.FC<ClearanceBrowserProps> = ({
                     : 'opacity-55'
                 }`}
               >
-                <div className="flex items-center space-x-3 min-w-0">
+                <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
                   <span
-                    className={`w-16 text-center py-1 text-[10px] font-bold shrink-0 border ${
+                    className={`w-14 sm:w-16 text-center py-1 text-[9px] sm:text-[10px] font-bold shrink-0 border ${
                       unlocked ? 'text-zinc-950 border-transparent' : `${borderCol} ${textMuted}`
                     }`}
                     style={unlocked ? { backgroundColor: lvl.color } : undefined}
@@ -2159,7 +2159,8 @@ export const ClearanceBrowserPanel: React.FC<ClearanceBrowserProps> = ({
                   </span>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-bold text-xs truncate">{lvl.title}</span>
+                      {/* Phones wrap the title (the numeral at its end is what tells ranks apart); wider, it fits one line. */}
+                      <span className="min-w-0 font-bold text-xs leading-tight break-words sm:truncate">{lvl.title}</span>
                       {lvl.isMajorMilestone && (
                         <span className="px-1.5 py-0.2 border border-amber-500/50 text-amber-400 text-[9px] font-bold uppercase shrink-0">
                           {t.milestone}

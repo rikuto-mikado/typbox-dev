@@ -144,7 +144,8 @@ export const DashboardKpis: React.FC<DashboardKpisProps> = ({
 
   const cell = `p-3.5 sm:p-5 border-r border-b ${borderCol} ${bgCard} flex flex-col gap-2 min-w-0`;
   const label = `font-mono text-[10px] sm:text-[11px] uppercase tracking-wider truncate ${textMuted}`;
-  const sub = `font-mono text-[9px] sm:text-[10px] uppercase tracking-wider truncate ${textMuted}`;
+  // Phones: the line wraps rather than losing its end; wider, it stays one line.
+  const sub = `font-mono text-[9px] sm:text-[10px] uppercase tracking-wider leading-snug sm:truncate ${textMuted}`;
   const track = isDark ? 'bg-zinc-800/80' : 'bg-zinc-200';
   const weekMax = Math.max(60, ...data.week.map((d) => d.min));
   const delta = data.lastWeekSoFar > 0 ? Math.round(((data.weekMin - data.lastWeekSoFar) / data.lastWeekSoFar) * 100) : null;
@@ -158,9 +159,9 @@ export const DashboardKpis: React.FC<DashboardKpisProps> = ({
       {/* 01 TOTAL */}
       <div className={cell}>
         <div className={label}>01 / {t.totalHours}</div>
-        <div className="flex items-baseline gap-1.5 sm:gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-1.5 sm:gap-x-2">
           <BigNum value={signedIn ? data.total / 60 : 0} textMuted={textMuted} />
-          <span className={`font-mono text-[10px] sm:text-xs ${textMuted}`}>{t.unitHrs}</span>
+          <span className={`font-mono text-[10px] sm:text-xs whitespace-nowrap ${textMuted}`}>{t.unitHrs}</span>
         </div>
         <div className="mt-auto flex flex-col gap-1">
           <div className={`h-1 ${track}`} aria-hidden>
@@ -181,9 +182,9 @@ export const DashboardKpis: React.FC<DashboardKpisProps> = ({
             </span>
           )}
         </div>
-        <div className="flex items-baseline gap-1.5 sm:gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-1.5 sm:gap-x-2">
           <BigNum value={signedIn ? data.weekMin / 60 : 0} textMuted={textMuted} />
-          <span className={`font-mono text-[10px] sm:text-xs ${textMuted}`}>{t.unitHrs7d}</span>
+          <span className={`font-mono text-[10px] sm:text-xs whitespace-nowrap ${textMuted}`}>{t.unitHrs7d}</span>
         </div>
         <div className="mt-auto flex flex-col gap-1">
           <div className="flex items-end gap-[3px] h-5" aria-hidden>
@@ -211,9 +212,9 @@ export const DashboardKpis: React.FC<DashboardKpisProps> = ({
       {/* 03 THIS MONTH */}
       <div className={cell}>
         <div className={label}>03 / {t.monthlyHours}</div>
-        <div className="flex items-baseline gap-1.5 sm:gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-1.5 sm:gap-x-2">
           <BigNum value={signedIn ? data.monthMin / 60 : 0} textMuted={textMuted} />
-          <span className={`font-mono text-[10px] sm:text-xs ${textMuted}`}>
+          <span className={`font-mono text-[10px] sm:text-xs whitespace-nowrap ${textMuted}`}>
             {t.unitHrs} ({monthPrefix})
           </span>
         </div>
@@ -235,9 +236,9 @@ export const DashboardKpis: React.FC<DashboardKpisProps> = ({
       {/* 04 CATEGORIES */}
       <div className={cell}>
         <div className={label}>04 / {t.activeCategories}</div>
-        <div className="flex items-baseline gap-1.5 sm:gap-2">
+        <div className="flex flex-wrap items-baseline gap-x-1.5 sm:gap-x-2">
           <BigNum value={signedIn ? activeCategoryCount : 0} decimals={0} textMuted={textMuted} />
-          <span className={`font-mono text-[10px] sm:text-xs ${textMuted}`}>
+          <span className={`font-mono text-[10px] sm:text-xs whitespace-nowrap ${textMuted}`}>
             {signedIn && activeCategoryCount !== openCategories.length ? tf(t.unitActiveOf, { n: openCategories.length }) : t.unitUnits}
           </span>
         </div>
